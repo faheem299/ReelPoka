@@ -108,7 +108,7 @@ class _FriendsPageState extends State<FriendsPage> {
     }
   }
 
-  Future<void> _remove(int userId, String username) async {
+  Future<bool> _confirmRemove(String username) async {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -124,13 +124,20 @@ class _FriendsPageState extends State<FriendsPage> {
         ],
       ),
     );
-    if (ok != true) return;
+    return ok == true;
+  }
+
+  // Called after the swipe is confirmed. The row is already gone from the
+  // screen, so drop it locally first and reload only if the server says no.
+  Future<void> _remove(int userId, String username) async {
+    setState(() => _friends = _friends.where((f) => f['id'] != userId).toList());
     try {
       await Api.instance.removeFriend(userId);
-      await _load();
+      _toast('Removed $username');
     } on ApiException catch (e) {
       _toast(e.message);
     }
+    await _load();
   }
 
   String _ago(String? iso) {
@@ -143,6 +150,7 @@ class _FriendsPageState extends State<FriendsPage> {
     if (d.inHours < 24) return 'updated ${d.inHours} h ago';
     return 'updated ${d.inDays} d ago';
   }
+
   // Medal for a friend who is in today's top 3, otherwise empty.
   String _medal(int userId) {
     for (final r in _board) {
@@ -214,33 +222,168 @@ class _FriendsPageState extends State<FriendsPage> {
         child: Text(text, style: Theme.of(context).textTheme.titleMedium),
       );
 
+  Widget _friendTile(dynamic f, String today) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    // A row from another day means nothing yet today.
+    final isToday = f['day'] == today;
+    final reels = isToday ? f['reels'] as int : 0;
+    final dist = isToday ? (f['distance_cm'] as num).toDouble() : 0.0;
+    final id = f['id'] as int;
+    final name = f['username'] as String;
+
+    return Dismissible(
+      key: ValueKey('friend-$id'),
+      direction: DismissDirection.endToStart,
+      confirmDismiss: (_) => _confirmRemove(name),
+      onDismissed: (_) => _remove(id, name),
+      background: Container(
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        padding: const EdgeInsets.only(right: 24),
+        alignment: Alignment.centerRight,
+        decoration: BoxDecoration(
+          color: cs.errorContainer,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Icon(Icons.person_remove_rounded, color: cs.onErrorContainer),
+      ),
+      child: Card(
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        child: ListTile(
+          leading: AvatarWidget(avatar: f['avatar'] as String?),
+          title: Text('${_medal(id)}$name'),
+          subtitle: Text(_ago(f['updated_at'] as String?)),
+          trailing: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text('$reels reels',
+                  style: tt.titleMedium?.copyWith(fontWeight: FontWeight.bold)),
+              Text('${formatDistance(dist)} scrolled', style: tt.bodySmall),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _searchResults() {
+    return Column(
+      key: const ValueKey('results'),
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _label('Results'),
+        if (_results!.isEmpty)
+          const Padding(
+            padding: EdgeInsets.all(8),
+            child: Text('Nobody has that username. Check the spelling.'),
+          ),
+        for (final u in _results!)
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+            leading: AvatarWidget(avatar: u['avatar'] as String?),
+            title: Text(u['username'] as String),
+            trailing: FilledButton.tonalIcon(
+              onPressed: () => _add(u['username'] as String),
+              icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
+              label: const Text('Add'),
+            ),
+          ),
+      ],
+    );
+  }
+
+  Widget _mainList(String today) {
+    final tt = Theme.of(context).textTheme;
+    return Column(
+      key: const ValueKey('main'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        // ---- incoming requests ----
+        AnimatedSize(
+          duration: const Duration(milliseconds: 280),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_requests.isNotEmpty) _label('Requests'),
+              for (final r in _requests)
+                Card(
+                  margin: const EdgeInsets.symmetric(vertical: 4),
+                  child: ListTile(
+                    leading: AvatarWidget(avatar: r['from_avatar'] as String?),
+                    title: Text(r['from_username'] as String),
+                    subtitle: const Text('wants to be your friend'),
+                    trailing: FilledButton(
+                      onPressed: () => _accept(r['id'] as int),
+                      child: const Text('Accept'),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+
+        // ---- friends ----
+        if (_friends.isNotEmpty) _topThree(),
+        _label('Friends'),
+        if (!_loaded && _error == null)
+          const Padding(
+            padding: EdgeInsets.all(24),
+            child: Center(child: CircularProgressIndicator()),
+          ),
+        if (_loaded && _friends.isEmpty)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 32),
+            child: Column(
+              children: [
+                Icon(Icons.people_outline_rounded,
+                    size: 48, color: Theme.of(context).colorScheme.outline),
+                const SizedBox(height: 12),
+                const Text('Search a username above to add a friend.',
+                    textAlign: TextAlign.center),
+              ],
+            ),
+          ),
+        for (final f in _friends) _friendTile(f, today),
+        if (_friends.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(top: 10),
+            child: Text('Swipe a friend left to remove them.',
+                textAlign: TextAlign.center, style: tt.bodySmall),
+          ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final tt = Theme.of(context).textTheme;
     final today = dateKey(DateTime.now());
 
     return Scaffold(
-            appBar: AppBar(title: const Text('Friends')),
+      appBar: AppBar(title: const Text('Friends')),
       body: RefreshIndicator(
         onRefresh: _load,
         child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.all(16),
+          physics: const BouncingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics()),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
           children: [
             TextField(
               controller: _search,
               onChanged: _onQuery,
               autocorrect: false,
               enableSuggestions: false,
+              textInputAction: TextInputAction.search,
               decoration: InputDecoration(
                 hintText: 'Find a username',
-                prefixIcon: const Icon(Icons.search),
-                border: const OutlineInputBorder(),
+                prefixIcon: const Icon(Icons.search_rounded),
                 suffixIcon: _search.text.isEmpty
                     ? null
                     : IconButton(
-                        icon: const Icon(Icons.close),
+                        icon: const Icon(Icons.close_rounded),
                         onPressed: () {
                           _search.clear();
                           setState(() => _results = null);
@@ -248,95 +391,35 @@ class _FriendsPageState extends State<FriendsPage> {
                       ),
               ),
             ),
-            if (_error != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: Text(_error!, style: TextStyle(color: cs.error)),
+            AnimatedSize(
+              duration: const Duration(milliseconds: 250),
+              child: _error == null
+                  ? const SizedBox(width: double.infinity)
+                  : Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: Text(_error!, style: TextStyle(color: cs.error)),
+                    ),
+            ),
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 300),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeInCubic,
+              layoutBuilder: (current, previous) => Stack(
+                alignment: Alignment.topCenter,
+                children: [...previous, ?current],
               ),
-
-            // ---- search results ----
-            if (_results != null) ...[
-              _label('Results'),
-              if (_results!.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.all(8),
-                  child: Text('No users found'),
+              transitionBuilder: (child, anim) => FadeTransition(
+                opacity: anim,
+                child: SlideTransition(
+                  position: Tween(
+                    begin: const Offset(0, 0.04),
+                    end: Offset.zero,
+                  ).animate(anim),
+                  child: child,
                 ),
-              for (final u in _results!)
-                ListTile(
-                  leading: AvatarWidget(avatar: u['avatar'] as String?),
-                  title: Text(u['username'] as String),
-                  trailing: FilledButton(
-                    onPressed: () => _add(u['username'] as String),
-                    child: const Text('Add'),
-                  ),
-                ),
-            ] else ...[
-              // ---- incoming requests ----
-              if (_requests.isNotEmpty) ...[
-                _label('Requests'),
-                for (final r in _requests)
-                  Card(
-                    child: ListTile(
-                      leading: AvatarWidget(avatar: r['from_avatar'] as String?),
-                      title: Text(r['from_username'] as String),
-                      subtitle: const Text('wants to be your friend'),
-                      trailing: FilledButton(
-                        onPressed: () => _accept(r['id'] as int),
-                        child: const Text('Accept'),
-                      ),
-                    ),
-                  ),
-              ],
-
-              // ---- friends ----
-              if (_friends.isNotEmpty) _topThree(),
-              _label('Friends'),
-              if (!_loaded && _error == null)
-                const Padding(
-                  padding: EdgeInsets.all(24),
-                  child: Center(child: CircularProgressIndicator()),
-                ),
-              if (_loaded && _friends.isEmpty)
-                const Padding(
-                  padding: EdgeInsets.all(8),
-                  child: Text('No friends yet. Search a username above.'),
-                ),
-              for (final f in _friends)
-                Builder(builder: (_) {
-                  // A row from another day means nothing yet today.
-                  final isToday = f['day'] == today;
-                  final reels = isToday ? f['reels'] as int : 0;
-                  final dist =
-                      isToday ? (f['distance_cm'] as num).toDouble() : 0.0;
-                  final name = f['username'] as String;
-                  return Card(
-                    child: ListTile(
-                      onLongPress: () => _remove(f['id'] as int, name),
-                      leading: AvatarWidget(avatar: f['avatar'] as String?),
-                      title: Text('${_medal(f['id'] as int)}$name'),
-                      subtitle: Text(_ago(f['updated_at'] as String?)),
-                      trailing: Column(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        crossAxisAlignment: CrossAxisAlignment.end,
-                        children: [
-                          Text('$reels reels',
-                              style: tt.titleMedium
-                                  ?.copyWith(fontWeight: FontWeight.bold)),
-                          Text('${formatDistance(dist)} scrolled',
-                              style: tt.bodyMedium),
-                        ],
-                      ),
-                    ),
-                  );
-                }),
-              if (_friends.isNotEmpty)
-                Padding(
-                  padding: const EdgeInsets.only(top: 8),
-                  child: Text('Long-press a friend to remove them.',
-                      textAlign: TextAlign.center, style: tt.bodySmall),
-                ),
-            ],
+              ),
+              child: _results != null ? _searchResults() : _mainList(today),
+            ),
           ],
         ),
       ),

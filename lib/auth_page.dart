@@ -9,6 +9,8 @@ class AuthPage extends StatefulWidget {
   State<AuthPage> createState() => _AuthPageState();
 }
 
+const _anim = Duration(milliseconds: 280);
+
 class _AuthPageState extends State<AuthPage> {
   final _user = TextEditingController();
   final _pass = TextEditingController();
@@ -28,7 +30,7 @@ class _AuthPageState extends State<AuthPage> {
     final u = _user.text.trim();
     final p = _pass.text;
     if (u.isEmpty || p.isEmpty) {
-      setState(() => _error = 'Enter a username and password');
+      setState(() => _error = 'Enter a username and password.');
       return;
     }
     setState(() {
@@ -64,31 +66,51 @@ class _AuthPageState extends State<AuthPage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(
-                    'Reel Counter',
-                    textAlign: TextAlign.center,
+                    'Reelpoka',
                     style: Theme.of(context)
                         .textTheme
-                        .headlineLarge
+                        .displaySmall
                         ?.copyWith(fontWeight: FontWeight.bold),
                   ),
                   const SizedBox(height: 6),
-                  Text(
-                    _register ? 'Create an account' : 'Log in',
-                    textAlign: TextAlign.center,
-                    style: Theme.of(context).textTheme.titleMedium,
+                  AnimatedSwitcher(
+                    duration: _anim,
+                    layoutBuilder: (c, p) => Stack(
+                      alignment: Alignment.centerLeft,
+                      children: [...p, ?c],
+                    ),
+                    transitionBuilder: (child, a) => FadeTransition(
+                      opacity: a,
+                      child: SlideTransition(
+                        position: Tween(
+                          begin: const Offset(0.08, 0),
+                          end: Offset.zero,
+                        ).animate(a),
+                        child: child,
+                      ),
+                    ),
+                    child: Text(
+                      _register
+                          ? 'Pick a username your friends can find.'
+                          : 'Welcome back.',
+                      key: ValueKey(_register),
+                      style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                          color: cs.onSurface.withValues(alpha: 0.7)),
+                    ),
                   ),
-                  const SizedBox(height: 28),
+                  const SizedBox(height: 32),
                   TextField(
                     controller: _user,
                     enabled: !_busy,
                     autocorrect: false,
                     enableSuggestions: false,
                     textInputAction: TextInputAction.next,
-                    decoration: const InputDecoration(
+                    decoration: InputDecoration(
                       labelText: 'Username',
-                      helperText:
-                          'Register: 3-20 letters, numbers or underscore',
-                      border: OutlineInputBorder(),
+                      prefixIcon: const Icon(Icons.alternate_email_rounded),
+                      helperText: _register
+                          ? '3 to 20 letters, numbers or underscores'
+                          : null,
                     ),
                   ),
                   const SizedBox(height: 16),
@@ -99,33 +121,65 @@ class _AuthPageState extends State<AuthPage> {
                     onSubmitted: (_) => _busy ? null : _submit(),
                     decoration: InputDecoration(
                       labelText: 'Password',
+                      prefixIcon: const Icon(Icons.lock_outline_rounded),
                       helperText: _register ? 'At least 8 characters' : null,
-                      border: const OutlineInputBorder(),
                       suffixIcon: IconButton(
-                        icon: Icon(
-                            _hide ? Icons.visibility : Icons.visibility_off),
+                        tooltip: _hide ? 'Show password' : 'Hide password',
+                        icon: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 180),
+                          transitionBuilder: (c, a) =>
+                              ScaleTransition(scale: a, child: c),
+                          child: Icon(
+                            _hide
+                                ? Icons.visibility_rounded
+                                : Icons.visibility_off_rounded,
+                            key: ValueKey(_hide),
+                          ),
+                        ),
                         onPressed: () => setState(() => _hide = !_hide),
                       ),
                     ),
                   ),
-                  if (_error != null) ...[
-                    const SizedBox(height: 14),
-                    Text(_error!,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(color: cs.error)),
-                  ],
-                  const SizedBox(height: 22),
+                  AnimatedSize(
+                    duration: _anim,
+                    curve: Curves.easeOutCubic,
+                    child: _error == null
+                        ? const SizedBox(width: double.infinity)
+                        : Padding(
+                            padding: const EdgeInsets.only(top: 14),
+                            child: Row(
+                              children: [
+                                Icon(Icons.error_outline_rounded,
+                                    size: 18, color: cs.error),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(_error!,
+                                      style: TextStyle(color: cs.error)),
+                                ),
+                              ],
+                            ),
+                          ),
+                  ),
+                  const SizedBox(height: 24),
                   FilledButton(
                     onPressed: _busy ? null : _submit,
                     child: Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                      child: _busy
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : Text(_register ? 'Register' : 'Log in'),
+                      padding: const EdgeInsets.symmetric(vertical: 14),
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 200),
+                        child: _busy
+                            ? const SizedBox(
+                                key: ValueKey('busy'),
+                                width: 20,
+                                height: 20,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : Text(
+                                _register ? 'Create account' : 'Log in',
+                                key: ValueKey(_register),
+                              ),
+                      ),
                     ),
                   ),
                   const SizedBox(height: 8),
@@ -137,8 +191,8 @@ class _AuthPageState extends State<AuthPage> {
                               _error = null;
                             }),
                     child: Text(_register
-                        ? 'Already have an account? Log in'
-                        : 'New here? Create an account'),
+                        ? 'I already have an account'
+                        : 'Create an account'),
                   ),
                 ],
               ),

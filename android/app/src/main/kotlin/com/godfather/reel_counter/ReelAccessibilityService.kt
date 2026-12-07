@@ -42,6 +42,7 @@ private class Inspect(
 
 // Each app keeps its own memory so apps never interfere with each other.
 private class AppState {
+    var fallbackAt = 0L
     var lastCheckAt = 0L
     var lastCountAt = 0L
     var lastSig: String? = null
@@ -78,7 +79,8 @@ private val IG_CHAT_ID_PARTS = listOf(
 
 // Labels that belong to buttons and navigation, not to the reel itself.
 private val UI_LABEL_PARTS = listOf(
-    "button", "tab ", "notification", "double tap", "search", "menu", "react to"
+    "button", "tab ", "notification", "double tap", "search", "menu", "react to",
+    "reactions", "comments", "shares", " views"
 )
 
 private fun isUiLabel(s: String): Boolean {
@@ -98,7 +100,8 @@ class ReelAccessibilityService : AccessibilityService() {
         const val DIST_LIMIT_ENABLED_KEY = "dist_limit_enabled"
         const val DEFAULT_DIST_LIMIT_M = 100
 
-        private const val APP_DEBOUNCE_MS = 300L
+        private const val APP_DEBOUNCE_MS = 900L
+        private const val SAME_REEL_WINDOW_MS = 2500L
         private const val BLOCK_THROTTLE_MS = 500L
         private const val DIST_BLOCK_THROTTLE_MS = 1500L
         private const val CHECK_MS = 250L
@@ -209,14 +212,21 @@ class ReelAccessibilityService : AccessibilityService() {
         if (!ins.onReel) return
 
         val sig = ins.sig
+        var viaFallback = false
         val shouldCount = when {
             sig != null -> isNewSignature(st, sig, now)
-            profile.scrollFallback && type == AccessibilityEvent.TYPE_VIEW_SCROLLED ->
-                now - st.lastCountAt > APP_DEBOUNCE_MS
+            profile.scrollFallback && type == AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
+                viaFallback = now - st.lastCountAt > APP_DEBOUNCE_MS
+                viaFallback
+            }
             else -> false
         }
         if (!shouldCount) return
         st.lastCountAt = now
+        if (viaFallback) {
+            st.fallbackAt = now
+            Log.d(TAG, "fallback count ($pkg)")
+        }
 
         val newCount = count + 1
         prefs.edit().putInt(todayKey(), newCount).apply()
@@ -227,6 +237,7 @@ class ReelAccessibilityService : AccessibilityService() {
 
     private fun isNewSignature(st: AppState, sig: String, now: Long): Boolean {
         if (sig == st.lastSig) return false
+        val prev = st.lastSig
         st.lastSig = sig
 
         val seenAt = st.seen[sig]
@@ -237,10 +248,28 @@ class ReelAccessibilityService : AccessibilityService() {
                 if (now - iter.next().value > SEEN_WINDOW_MS) iter.remove()
             }
         }
-
         Log.d(TAG, "sig: $sig")
+
+        // A scroll already counted this reel before its text had loaded.
+        if (st.fallbackAt != 0L) {
+            val recent = now - st.fallbackAt < SAME_REEL_WINDOW_MS
+            st.fallbackAt = 0L
+            if (recent) return false
+        }
+        // The labels filled in after the swipe (author first, caption later).
+        if (prev != null &&
+            now - st.lastCountAt < SAME_REEL_WINDOW_MS &&
+            sharesPart(prev, sig)
+        ) return false
+
         val fresh = seenAt == null || now - seenAt > SEEN_WINDOW_MS
         return fresh && now - st.lastCountAt > MIN_GAP_MS
+    }
+
+    private fun sharesPart(a: String, b: String): Boolean {
+        val pa = a.split('|').filter { it.length >= 6 }
+        val pb = b.split('|').filter { it.length >= 6 }
+        return pa.any { it in pb }
     }
 
     // ---------- Per-app inspection ----------
@@ -283,8 +312,9 @@ class ReelAccessibilityService : AccessibilityService() {
         return inspectLabels(profile, root, now, WEB_HEADER_FRACTION)
     }
 
-    // The Reels screen has a big "Reels" title at the top.
     // The reel is identified by the longest author/caption labels on screen.
+    // The Reels tab has a big "Reels" title at the top. Reels opened from the feed
+    // have no title, but show the full-screen reel viewer instead.
     private fun inspectLabels(
         profile: Profile,
         root: AccessibilityNodeInfo,
@@ -295,12 +325,18 @@ class ReelAccessibilityService : AccessibilityService() {
         val screenH = resources.displayMetrics.heightPixels
         val labels = labelsWithTop(root, 400)
 
+        val viewer = looksLikeReelViewer(labels, screenH)
         val hasHeader = labels.any {
             it.first.equals(header, ignoreCase = true) && it.second < screenH * topFraction
         }
-        if (!hasHeader) {
-            dump("no Reels header", labels.map { "${it.first.take(30)}@${it.second}" }, now)
+        if (!hasHeader && !viewer) {
+            dumpScreen(root, now)
             return Inspect(false, null, true)
+        }
+
+        if (viewer) {
+            val vs = viewerSignature(labels, screenH)
+            if (vs != null) return Inspect(true, vs, false)
         }
 
         val body = labels.map { it.first }
@@ -314,6 +350,37 @@ class ReelAccessibilityService : AccessibilityService() {
             return Inspect(true, null, false)
         }
         return Inspect(true, body.joinToString("|") { it.take(50) }, false)
+    }
+
+    // Facebook's full-screen reel viewer (opened from the feed, Video tab or Reels tab).
+    private fun looksLikeReelViewer(labels: List<Pair<String, Int>>, screenH: Int): Boolean {
+        val topLimit = screenH * 0.1f
+        val fullScreenVideo = labels.any {
+            it.first.startsWith("Tap to show video controls", ignoreCase = true) &&
+                it.second < topLimit
+        }
+        val reelMarker = labels.any {
+            it.first.equals("Reel", ignoreCase = true) ||
+                it.first.startsWith("Reel. Swipe up", ignoreCase = true)
+        }
+        val likeButton = labels.any { it.first.startsWith("Like button", ignoreCase = true) }
+        val back = labels.any { it.first.equals("Back", ignoreCase = true) }
+        return fullScreenVideo && reelMarker && likeButton && back
+    }
+
+    // Author + caption only. Comment previews, like counts and share counts change
+    // while the reel plays and must stay out of the fingerprint.
+    private fun viewerSignature(labels: List<Pair<String, Int>>, screenH: Int): String? {
+        val author = labels.map { it.first }
+            .firstOrNull { it.startsWith("View ") && it.endsWith("reels") }
+            ?.take(40)
+        val caption = labels.firstOrNull {
+            it.second <= screenH * 0.03f &&
+                !it.first.equals("Reel", ignoreCase = true) &&
+                !it.first.startsWith("Tap to show", ignoreCase = true)
+        }?.first?.take(50)
+        if (author == null && caption == null) return null
+        return "${author ?: ""}|${caption ?: ""}"
     }
 
     // Fingerprint: channel handle (text starting with @) + the longest text(s).
@@ -423,6 +490,35 @@ class ReelAccessibilityService : AccessibilityService() {
         if (now - lastDumpAt < 2000) return
         lastDumpAt = now
         Log.d(TAG, "$what: ${texts.take(14).map { it.take(60) }}")
+    }
+
+    // Debug only: shows what the Facebook reel viewer exposes. Remove once fixed.
+    private fun dumpScreen(root: AccessibilityNodeInfo, now: Long) {
+        if (now - lastDumpAt < 2000) return
+        lastDumpAt = now
+        val rect = Rect()
+        val queue = ArrayDeque<AccessibilityNodeInfo>()
+        queue.add(root)
+        var visited = 0
+        val lines = mutableListOf<String>()
+        while (queue.isNotEmpty() && visited < 250 && lines.size < 45) {
+            val node = queue.removeFirst()
+            visited++
+            if (node.isVisibleToUser) {
+                val label = (node.text?.toString()?.takeIf { it.isNotBlank() }
+                    ?: node.contentDescription?.toString())?.take(30)
+                val id = node.viewIdResourceName?.substringAfter(":id/")
+                val cls = node.className?.toString()?.substringAfterLast('.')
+                if (label != null || id != null || cls?.contains("Video") == true) {
+                    node.getBoundsInScreen(rect)
+                    lines.add("$cls|$id|$label|${rect.top}-${rect.bottom}")
+                }
+            }
+            for (i in 0 until node.childCount) {
+                node.getChild(i)?.let { queue.add(it) }
+            }
+        }
+        Log.d(TAG, "fb screen: $lines")
     }
 
     // ---------- Where does scrolling count? ----------

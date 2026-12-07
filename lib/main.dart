@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'api.dart';
@@ -6,6 +7,7 @@ import 'auth_page.dart';
 import 'friends_page.dart';
 import 'avatar.dart';
 import 'about_page.dart';
+import 'intro.dart';
 const _channel = MethodChannel('reel_counter/native');
 
 TextStyle anton({
@@ -117,14 +119,44 @@ const _fLime = Color(0xFFE3EF26);
 const _fTeal = Color(0xFF076653);
 const _fDark = Color(0xFF0C342C);
 const _fDeep = Color(0xFF06231D);
-
-
+// Ocean palette
 const _oIce = Color(0xFFC8F1FA);
 const _oSky = Color(0xFF8EDDEE);
 const _oCyan = Color(0xFF00B8D9);
 const _oBlue = Color(0xFF0077B6);
 const _oNavy = Color(0xFF02025E);
 const _oDeep = Color(0xFF010140);
+
+// Shared motion and input styling, applied on top of every theme.
+// Pages slide in from the right and can be swiped back from the left edge.
+const _motion = PageTransitionsTheme(builders: {
+  TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+  TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+});
+
+ThemeData _polish(ThemeData d) {
+  final cs = d.colorScheme;
+  final radius = BorderRadius.circular(16);
+  return d.copyWith(
+    pageTransitionsTheme: _motion,
+    bottomSheetTheme: d.bottomSheetTheme.copyWith(
+      showDragHandle: true,
+      backgroundColor: cs.surface,
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: cs.onSurface.withValues(alpha: 0.07),
+      border: OutlineInputBorder(borderRadius: radius, borderSide: BorderSide.none),
+      enabledBorder:
+          OutlineInputBorder(borderRadius: radius, borderSide: BorderSide.none),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: radius,
+        borderSide: BorderSide(color: cs.primary, width: 1.5),
+      ),
+    ),
+    snackBarTheme: const SnackBarThemeData(behavior: SnackBarBehavior.floating),
+  );
+}
 
 AppTheme _buildDefault() {
   final data = ThemeData(
@@ -135,7 +167,7 @@ AppTheme _buildDefault() {
   return AppTheme(
     id: 'default',
     label: 'Default',
-    data: data,
+    data: _polish(data),
     reelBar: data.colorScheme.primary,
     distBar: data.colorScheme.tertiary,
     style: ThemeStyle.standard,
@@ -195,7 +227,7 @@ AppTheme _buildCyber() {
   return AppTheme(
     id: 'neon', // keeps your saved choice working
     label: 'Cyber Night',
-    data: data,
+    data: _polish(data),
     reelBar: _cViolet,
     distBar: _cPink,
     reelGradient: const [_cViolet, _cBlue],
@@ -258,7 +290,7 @@ AppTheme _buildForest() {
   return AppTheme(
     id: 'forest',
     label: 'Forest Lime',
-    data: data,
+    data: _polish(data),
     reelBar: _fLime,
     distBar: _fMint,
     style: ThemeStyle.forest,
@@ -320,7 +352,7 @@ AppTheme _buildOcean() {
   return AppTheme(
     id: 'ocean',
     label: 'Ocean Gradient',
-    data: data,
+    data: _polish(data),
     reelBar: _oCyan,
     distBar: _oSky,
     reelGradient: const [_oIce, _oCyan],
@@ -353,6 +385,9 @@ class ReelCounterApp extends StatefulWidget {
 
 class _ReelCounterAppState extends State<ReelCounterApp> {
   AppTheme _theme = appThemes.first;
+  // The opening animation plays once per app start, not when coming back
+  // from the background (this state survives that).
+  bool _introDone = false;
 
   @override
   void initState() {
@@ -382,14 +417,35 @@ class _ReelCounterAppState extends State<ReelCounterApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Reel Counter',
+      title: 'Reelpoka',
       debugShowCheckedModeBanner: false,
       theme: _theme.data,
-            home: ValueListenableBuilder<bool>(
-        valueListenable: Api.instance.loggedIn,
-        builder: (_, loggedIn, __) => loggedIn
-            ? HomePage(theme: _theme, onThemeChanged: _setTheme)
-            : const AuthPage(),
+      themeAnimationDuration: const Duration(milliseconds: 400),
+      home: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 450),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        child: _introDone
+            ? ValueListenableBuilder<bool>(
+                key: const ValueKey('app'),
+                valueListenable: Api.instance.loggedIn,
+                builder: (_, loggedIn, _) => AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 450),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  child: loggedIn
+                      ? HomePage(
+                          key: const ValueKey('home'),
+                          theme: _theme,
+                          onThemeChanged: _setTheme,
+                        )
+                      : const AuthPage(key: ValueKey('auth')),
+                ),
+              )
+            : IntroScreen(
+                key: const ValueKey('intro'),
+                onDone: () => setState(() => _introDone = true),
+              ),
       ),
     );
   }
@@ -408,7 +464,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   int _count = 0;
   int _limit = 50;
   bool _limitEnabled = false;
-  bool _serviceEnabled = false;
+  bool _serviceEnabled = true; // assume on until checked, so the banner doesn't flash
   List<int> _history = List.filled(7, 0);
   List<double> _distHistory = List.filled(7, 0.0);
   double _distToday = 0;
@@ -417,14 +473,13 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Timer? _timer;
   String _avatar = defaultAvatar;
 
-    // ---- server sync ----
+  // ---- server sync ----
   String? _syncedDay;
   int? _syncedCount;
   double? _syncedDist;
   DateTime _lastSyncTry = DateTime.fromMillisecondsSinceEpoch(0);
   bool _syncing = false;
   bool _syncFailed = false;
-  
 
   @override
   void initState() {
@@ -480,6 +535,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       debugPrint('Native call failed: $e');
     }
   }
+
   Future<void> _sync({bool force = false}) async {
     if (_syncing) return;
     final now = DateTime.now();
@@ -536,20 +592,32 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   }
 
   Future<void> _toggleLimit(bool value) async {
-    await _channel.invokeMethod('setLimitEnabled', {'enabled': value});
-    if (!mounted) return;
+    HapticFeedback.selectionClick();
     setState(() => _limitEnabled = value);
+    try {
+      await _channel.invokeMethod('setLimitEnabled', {'enabled': value});
+    } on PlatformException catch (e) {
+      debugPrint('setLimitEnabled failed: $e');
+    }
   }
 
   Future<void> _changeLimit(int delta) async {
     final newLimit = (_limit + delta).clamp(1, 1000).toInt();
-    await _channel.invokeMethod('setLimit', {'limit': newLimit});
-    if (!mounted) return;
+    if (newLimit == _limit) return;
+    HapticFeedback.selectionClick();
     setState(() => _limit = newLimit);
+    try {
+      await _channel.invokeMethod('setLimit', {'limit': newLimit});
+    } on PlatformException catch (e) {
+      debugPrint('setLimit failed: $e');
+    }
   }
 
   Future<void> _openSettings() =>
       _channel.invokeMethod('openAccessibilitySettings');
+
+  void _open(Widget page) =>
+      Navigator.push(context, MaterialPageRoute(builder: (_) => page));
 
   // ---------- Theme picker ----------
 
@@ -559,48 +627,56 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Padding(
-              padding: EdgeInsets.all(16),
-              child: Text('Choose theme',
-                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+              child: Text('Theme', style: Theme.of(ctx).textTheme.titleLarge),
             ),
             for (final t in appThemes)
               ListTile(
-                leading: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    CircleAvatar(radius: 9, backgroundColor: t.reelBar),
-                    const SizedBox(width: 4),
-                    CircleAvatar(radius: 9, backgroundColor: t.distBar),
-                  ],
-                ),
+                contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+                leading: _Swatch(a: t.reelBar, b: t.distBar),
                 title: Text(t.label),
-                trailing:
-                    t.id == widget.theme.id ? const Icon(Icons.check) : null,
+                trailing: t.id == widget.theme.id
+                    ? const Icon(Icons.check_rounded)
+                    : null,
                 onTap: () {
+                  HapticFeedback.selectionClick();
                   widget.onThemeChanged(t);
                   Navigator.pop(ctx);
                 },
               ),
-            const SizedBox(height: 8),
+            const SizedBox(height: 12),
           ],
         ),
       ),
     );
   }
 
+  void _onMenu(String value) {
+    switch (value) {
+      case 'avatar':
+        _changeAvatar();
+      case 'theme':
+        _pickTheme();
+      case 'about':
+        _open(const AboutPage());
+      case 'logout':
+        Api.instance.logout();
+    }
+  }
+
   // ---------- Themed building blocks ----------
 
   ThemeStyle get _style => widget.theme.style;
-
-  String _caps(String s) => _style == ThemeStyle.cyber ? s.toUpperCase() : s;
 
   Widget _panel({required Widget child}) {
     switch (_style) {
       case ThemeStyle.standard:
         return Card(
-          child: Padding(padding: const EdgeInsets.all(16), child: child),
+          margin: EdgeInsets.zero,
+          child: Padding(padding: const EdgeInsets.all(18), child: child),
         );
       case ThemeStyle.cyber:
         return Container(
@@ -611,18 +687,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               end: Alignment.bottomRight,
               colors: [_cIndigo, _cNavy],
             ),
-            borderRadius: BorderRadius.circular(28),
+            borderRadius: BorderRadius.circular(24),
             border: Border.all(
               color: _cViolet.withValues(alpha: 0.35),
               width: 1,
             ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.3),
-                blurRadius: 16,
-                offset: const Offset(0, 6),
-              ),
-            ],
           ),
           child: child,
         );
@@ -630,23 +699,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         return Container(
           padding: const EdgeInsets.all(18),
           decoration: BoxDecoration(
-            gradient: const LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [_fDark, _fTeal],
-            ),
-            borderRadius: BorderRadius.circular(28),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.25),
-                blurRadius: 16,
-                offset: const Offset(0, 6),
-              ),
-            ],
+            color: _fTeal.withValues(alpha: 0.35),
+            borderRadius: BorderRadius.circular(24),
           ),
           child: child,
         );
-
       case ThemeStyle.ocean:
         return Container(
           padding: const EdgeInsets.all(18),
@@ -656,18 +713,11 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               end: Alignment.bottomRight,
               colors: [_oBlue, _oNavy],
             ),
-            borderRadius: BorderRadius.circular(28),
+            borderRadius: BorderRadius.circular(24),
             border: Border.all(
               color: _oSky.withValues(alpha: 0.35),
               width: 1,
             ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.3),
-                blurRadius: 16,
-                offset: const Offset(0, 6),
-              ),
-            ],
           ),
           child: child,
         );
@@ -678,8 +728,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     switch (_style) {
       case ThemeStyle.cyber:
         return Text(
-          text.toUpperCase(),
-          style: anton(fontSize: 17, letterSpacing: 1.4, color: _cViolet),
+          text,
+          style: anton(fontSize: 18, letterSpacing: 0.8, color: _cViolet),
         );
       case ThemeStyle.forest:
         return Text(
@@ -689,13 +739,12 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         );
       case ThemeStyle.standard:
         return Text(text, style: Theme.of(context).textTheme.titleMedium);
-
       case ThemeStyle.ocean:
         return Text(text, style: brush(fontSize: 20, color: _oSky));
     }
   }
 
-  BoxDecoration? _background() {
+  BoxDecoration _background() {
     switch (_style) {
       case ThemeStyle.cyber:
         return const BoxDecoration(
@@ -714,9 +763,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           ),
         );
       case ThemeStyle.standard:
-        return null;
-
-
+        return BoxDecoration(
+          color: Theme.of(context).scaffoldBackgroundColor,
+        );
       case ThemeStyle.ocean:
         return const BoxDecoration(
           gradient: LinearGradient(
@@ -728,9 +777,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  // Big counter. In Cyber Night it gets a vertical gradient (unless the limit is hit).
+  // Big counter. It rolls up to the new value whenever the count changes.
+  // In Cyber Night it gets a vertical gradient (unless the limit is hit).
   Widget _countWidget(TextStyle? style, bool reached) {
-    final text = Text('$_count', style: style);
+    final text = TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: _count.toDouble()),
+      duration: const Duration(milliseconds: 900),
+      curve: Curves.easeOutCubic,
+      builder: (_, v, _) => Text('${v.round()}', style: style),
+    );
     if (_style == ThemeStyle.cyber && !reached) {
       return ShaderMask(
         blendMode: BlendMode.srcIn,
@@ -745,16 +800,115 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     return text;
   }
 
+  // The count, wrapped in a progress ring while a daily limit is set.
+  Widget _hero(TextStyle? countStyle, bool reached, Color? trackColor) {
+    final cs = Theme.of(context).colorScheme;
+    final tt = Theme.of(context).textTheme;
+    final number = FittedBox(
+      fit: BoxFit.scaleDown,
+      child: _countWidget(countStyle, reached),
+    );
+
+    if (!_limitEnabled) {
+      return Column(
+        key: const ValueKey('plain'),
+        children: [
+          number,
+          Text('reels today', style: tt.titleMedium),
+        ],
+      );
+    }
+
+    final progress = (_count / _limit).clamp(0.0, 1.0).toDouble();
+    return SizedBox(
+      key: const ValueKey('ring'),
+      width: 264,
+      height: 264,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0, end: progress),
+            duration: const Duration(milliseconds: 900),
+            curve: Curves.easeOutCubic,
+            builder: (_, v, _) => CircularProgressIndicator(
+              value: v,
+              strokeWidth: 14,
+              strokeCap: StrokeCap.round,
+              color: reached ? cs.error : widget.theme.reelBar,
+              backgroundColor:
+                  trackColor ?? cs.onSurface.withValues(alpha: 0.08),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(40, 36, 40, 44),
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Flexible(child: number),
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 200),
+                  child: Text(
+                    reached ? 'limit reached' : 'of $_limit today',
+                    key: ValueKey(reached ? 'r' : '$_limit'),
+                    style: tt.titleSmall?.copyWith(
+                      color: reached ? cs.error : null,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _limitStepper() {
+    final tt = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.only(top: 12),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              _StepButton(
+                icon: Icons.remove_rounded,
+                onTap: () => _changeLimit(-1),
+                onHold: () => _changeLimit(-10),
+              ),
+              Expanded(
+                child: Center(
+                  child: _SlideNumber(
+                    value: _limit,
+                    style: tt.headlineMedium
+                        ?.copyWith(fontWeight: FontWeight.bold),
+                  ),
+                ),
+              ),
+              _StepButton(
+                icon: Icons.add_rounded,
+                onTap: () => _changeLimit(1),
+                onHold: () => _changeLimit(10),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text('Hold a button to change by 10', style: tt.bodySmall),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final textTheme = Theme.of(context).textTheme;
     final t = widget.theme;
     final reached = _limitEnabled && _count >= _limit;
-    final progress =
-        _limitEnabled ? (_count / _limit).clamp(0.0, 1.0).toDouble() : 0.0;
     final total = _history.fold<int>(0, (a, b) => a + b);
     final avg = (total / 7).round();
+    const fast = Duration(milliseconds: 280);
 
     final TextStyle? countStyle = switch (_style) {
       ThemeStyle.cyber =>
@@ -765,12 +919,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           color: reached ? cs.error : _fCream,
         ),
       ThemeStyle.standard => textTheme.displayLarge?.copyWith(
-          fontSize: 88,
+          fontSize: 96,
           fontWeight: FontWeight.bold,
           color: reached ? cs.error : null,
         ),
-
-
       ThemeStyle.ocean => wide(
           fontSize: 104,
           fontWeight: FontWeight.w800,
@@ -784,7 +936,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
           fontSize: 34, fontWeight: FontWeight.bold, color: t.distBar),
       ThemeStyle.standard => textTheme.headlineMedium
           ?.copyWith(fontWeight: FontWeight.bold, color: t.distBar),
-
       ThemeStyle.ocean =>
         wide(fontSize: 34, fontWeight: FontWeight.w800, color: t.distBar),
     };
@@ -798,91 +949,125 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
     return Scaffold(
       appBar: AppBar(
-        title: Text(_caps('Reel Counter')),
+        title: Text(_style == ThemeStyle.cyber ? 'REELPOKA' : 'Reelpoka'),
         actions: [
-                    Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: GestureDetector(
-              onTap: _changeAvatar,
-              child: AvatarWidget(avatar: _avatar, radius: 16),
-            ),
-          ),
-            IconButton(
+          IconButton(
             tooltip: 'Friends',
-            icon: const Icon(Icons.group_outlined),
-            onPressed: () => Navigator.push(
-              context,
-              MaterialPageRoute(builder: (_) => const FriendsPage()),
+            icon: const Icon(Icons.people_alt_rounded),
+            onPressed: () => _open(const FriendsPage()),
+          ),
+          PopupMenuButton<String>(
+            tooltip: 'Account',
+            onSelected: _onMenu,
+            position: PopupMenuPosition.under,
+            shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(16)),
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'avatar',
+                child: _MenuRow(Icons.face_rounded, 'Change avatar'),
+              ),
+              PopupMenuItem(
+                value: 'theme',
+                child: _MenuRow(Icons.palette_rounded, 'Theme'),
+              ),
+              PopupMenuItem(
+                value: 'about',
+                child: _MenuRow(Icons.info_outline_rounded, 'About'),
+              ),
+              PopupMenuDivider(),
+              PopupMenuItem(
+                value: 'logout',
+                child: _MenuRow(Icons.logout_rounded, 'Log out'),
+              ),
+            ],
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(4, 4, 16, 4),
+              child: AnimatedSwitcher(
+                duration: fast,
+                transitionBuilder: (c, a) =>
+                    ScaleTransition(scale: a, child: c),
+                child: AvatarWidget(
+                    key: ValueKey(_avatar), avatar: _avatar, radius: 17),
+              ),
             ),
-          ),
-          IconButton(
-            tooltip: 'Themes',
-            icon: const Icon(Icons.palette_outlined),
-            onPressed: _pickTheme,
-          ),
-          IconButton(
-            tooltip: 'Log out',
-            icon: const Icon(Icons.logout),
-            onPressed: () => Api.instance.logout(),
           ),
         ],
       ),
-      body: Container(
+      body: AnimatedContainer(
+        duration: const Duration(milliseconds: 400),
+        curve: Curves.easeOut,
         decoration: _background(),
         child: ListView(
-          padding: const EdgeInsets.all(20),
+          padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
+          physics: const BouncingScrollPhysics(
+              parent: AlwaysScrollableScrollPhysics()),
           children: [
-            if (!_serviceEnabled)
-              Card(
-                color: cs.errorContainer,
-                child: ListTile(
-                  leading: const Icon(Icons.warning_amber_rounded),
-                  title: const Text('Tracking is off'),
-                  subtitle: const Text(
-                      'Enable the accessibility service to start counting.'),
-                  trailing: FilledButton(
-                    onPressed: _openSettings,
-                    child: const Text('Enable'),
-                  ),
-                ),
-              ),
+            AnimatedSize(
+              duration: fast,
+              curve: Curves.easeOutCubic,
+              child: _serviceEnabled
+                  ? const SizedBox(width: double.infinity)
+                  : Card(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      color: cs.errorContainer,
+                      child: ListTile(
+                        leading: const Icon(Icons.visibility_off_rounded),
+                        title: const Text('Counting is paused'),
+                        subtitle: const Text(
+                            'Turn on Reelpoka in Accessibility settings.'),
+                        trailing: FilledButton(
+                          onPressed: _openSettings,
+                          child: const Text('Turn on'),
+                        ),
+                      ),
+                    ),
+            ),
             const SizedBox(height: 16),
-            Center(child: _countWidget(countStyle, reached)),
             Center(
-              child: Text(
-                _caps(_limitEnabled ? 'of $_limit reels today' : 'reels today'),
-                style: textTheme.titleMedium?.copyWith(
-                  letterSpacing: _style == ThemeStyle.cyber ? 2 : null,
+              child: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 350),
+                switchInCurve: Curves.easeOutBack,
+                transitionBuilder: (c, a) => FadeTransition(
+                  opacity: a,
+                  child: ScaleTransition(
+                      scale: Tween(begin: 0.9, end: 1.0).animate(a),
+                      child: c),
                 ),
+                child: _hero(countStyle, reached, trackColor),
               ),
             ),
-            if (_limitEnabled) ...[
-              const SizedBox(height: 16),
-              LinearProgressIndicator(
-                value: progress,
-                minHeight: 8,
-                borderRadius: BorderRadius.circular(8),
-                color: reached ? cs.error : null,
-                backgroundColor: trackColor,
+            AnimatedSize(
+              duration: fast,
+              curve: Curves.easeOutCubic,
+              child: Column(
+                children: [
+                  if (reached)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 12),
+                      child: Text(
+                          'Reels stay blocked until midnight.',
+                          style: TextStyle(color: cs.error)),
+                    ),
+                  if (_syncFailed)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          Icon(Icons.cloud_off_rounded,
+                              size: 16, color: cs.error),
+                          const SizedBox(width: 6),
+                          Text('Offline. Friends see your last synced numbers.',
+                              style: textTheme.bodySmall
+                                  ?.copyWith(color: cs.error)),
+                        ],
+                      ),
+                    ),
+                ],
               ),
-            ],
-                        if (_syncFailed)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Center(
-                  child: Text("Can't reach the server. Friends see old numbers.",
-                      style: textTheme.bodySmall?.copyWith(color: cs.error)),
-                ),
-              ),
-            if (reached)
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: Center(
-                  child: Text('Limit reached. Reels are blocked for today.',
-                      style: TextStyle(color: cs.error)),
-                ),
-              ),
-            const SizedBox(height: 24),
+            ),
+            const SizedBox(height: 28),
 
             // Reels chart
             _panel(
@@ -892,8 +1077,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      _heading('Reels, last 7 days'),
-                      Text('avg $avg / day', style: textTheme.bodyMedium),
+                      _heading('This week'),
+                      Text('$avg a day on average',
+                          style: textTheme.bodySmall),
                     ],
                   ),
                   const SizedBox(height: 16),
@@ -906,18 +1092,17 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ],
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
 
             // Distance chart
             _panel(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  _heading('Distance scrolled'),
-                  const SizedBox(height: 8),
+                  _heading('Scrolled today'),
+                  const SizedBox(height: 6),
                   Text(formatDistance(_distToday), style: distStyle),
-                  Text(_caps('today'), style: textTheme.bodySmall),
-                  const SizedBox(height: 16),
+                  const SizedBox(height: 14),
                   Row(
                     children: [
                       Expanded(
@@ -940,7 +1125,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 ],
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
 
             // Limit
             _panel(
@@ -948,51 +1133,138 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                 children: [
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: Text(_caps('Daily limit')),
-                    subtitle: Text(_limitEnabled
-                        ? 'Reels are blocked after $_limit per day'
-                        : 'Off: just tracking, no blocking'),
+                    title: const Text('Daily limit'),
+                    subtitle: AnimatedSwitcher(
+                      duration: fast,
+                      child: Text(
+                        _limitEnabled
+                            ? 'Reels are blocked after $_limit a day'
+                            : 'Reels are counted, never blocked',
+                        key: ValueKey(_limitEnabled),
+                      ),
+                    ),
                     value: _limitEnabled,
                     onChanged: _toggleLimit,
                   ),
-                  if (_limitEnabled)
-                    Align(
-                      alignment: Alignment.centerLeft,
-                      child: Wrap(
-                        spacing: 8,
-                        children: [
-                          OutlinedButton(
-                              onPressed: () => _changeLimit(-10),
-                              child: const Text('-10')),
-                          OutlinedButton(
-                              onPressed: () => _changeLimit(-1),
-                              child: const Text('-1')),
-                          OutlinedButton(
-                              onPressed: () => _changeLimit(1),
-                              child: const Text('+1')),
-                          OutlinedButton(
-                              onPressed: () => _changeLimit(10),
-                              child: const Text('+10')),
-                        ],
-                      ),
-                    ),
+                  AnimatedSize(
+                    duration: fast,
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment.topCenter,
+                    child: _limitEnabled
+                        ? _limitStepper()
+                        : const SizedBox(width: double.infinity),
+                  ),
                 ],
-              ),
-            ),
-
-            const SizedBox(height: 12),
-            Center(
-              child: TextButton.icon(
-                icon: const Icon(Icons.info_outline),
-                label: const Text('About the creator'),
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const AboutPage()),
-                ),
               ),
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _MenuRow extends StatelessWidget {
+  final IconData icon;
+  final String text;
+  const _MenuRow(this.icon, this.text);
+
+  @override
+  Widget build(BuildContext context) => Row(
+        children: [
+          Icon(icon, size: 20),
+          const SizedBox(width: 12),
+          Text(text),
+        ],
+      );
+}
+
+// Two overlapping dots showing a theme's reel and distance colours.
+class _Swatch extends StatelessWidget {
+  final Color a;
+  final Color b;
+  const _Swatch({required this.a, required this.b});
+
+  @override
+  Widget build(BuildContext context) => SizedBox(
+        width: 34,
+        height: 22,
+        child: Stack(
+          children: [
+            Positioned(left: 12, child: CircleAvatar(radius: 11, backgroundColor: b)),
+            CircleAvatar(radius: 11, backgroundColor: a),
+          ],
+        ),
+      );
+}
+
+// Round + / - button: tap for one step, hold for a big step.
+class _StepButton extends StatelessWidget {
+  final IconData icon;
+  final VoidCallback onTap;
+  final VoidCallback onHold;
+  const _StepButton(
+      {required this.icon, required this.onTap, required this.onHold});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: cs.primary.withValues(alpha: 0.16),
+      shape: const CircleBorder(),
+      child: InkWell(
+        customBorder: const CircleBorder(),
+        onTap: onTap,
+        onLongPress: onHold,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Icon(icon, color: cs.primary),
+        ),
+      ),
+    );
+  }
+}
+
+// A number that slides up when it grows and down when it shrinks.
+class _SlideNumber extends StatefulWidget {
+  final int value;
+  final TextStyle? style;
+  const _SlideNumber({required this.value, this.style});
+
+  @override
+  State<_SlideNumber> createState() => _SlideNumberState();
+}
+
+class _SlideNumberState extends State<_SlideNumber> {
+  bool _up = true;
+
+  @override
+  void didUpdateWidget(_SlideNumber old) {
+    super.didUpdateWidget(old);
+    if (old.value != widget.value) _up = widget.value > old.value;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ClipRect(
+      child: AnimatedSwitcher(
+        duration: const Duration(milliseconds: 220),
+        switchInCurve: Curves.easeOutCubic,
+        switchOutCurve: Curves.easeInCubic,
+        transitionBuilder: (child, anim) {
+          final incoming = child.key == ValueKey(widget.value);
+          final dir = _up ? 1.0 : -1.0;
+          final from = Offset(0, incoming ? dir * 0.6 : -dir * 0.6);
+          return FadeTransition(
+            opacity: anim,
+            child: SlideTransition(
+              position: Tween(begin: from, end: Offset.zero).animate(anim),
+              child: child,
+            ),
+          );
+        },
+        child: Text('${widget.value}',
+            key: ValueKey(widget.value), style: widget.style),
       ),
     );
   }
@@ -1018,6 +1290,7 @@ class _DistanceStat extends StatelessWidget {
 }
 
 /// One bar per day, oldest on the left, today on the right.
+/// Bars grow from the baseline when the screen opens and glide to new values.
 /// If [gradient] is given, bars are filled with that vertical gradient.
 class WeeklyBarChart extends StatelessWidget {
   final List<double> values;
@@ -1062,27 +1335,32 @@ class WeeklyBarChart extends StatelessWidget {
               children: [
                 Text(label(values[i]), style: small),
                 const SizedBox(height: 4),
-                AnimatedContainer(
-                  duration: const Duration(milliseconds: 300),
-                  height: barH,
-                  margin: const EdgeInsets.symmetric(horizontal: 5),
-                  decoration: BoxDecoration(
-                    color: g == null
-                        ? (isToday ? color : color.withValues(alpha: 0.45))
-                        : null,
-                    gradient: g == null
-                        ? null
-                        : LinearGradient(
-                            begin: Alignment.topCenter,
-                            end: Alignment.bottomCenter,
-                            colors: isToday
-                                ? g
-                                : g
-                                    .map((c) => c.withValues(alpha: 0.5))
-                                    .toList(),
-                          ),
-                    borderRadius:
-                        const BorderRadius.vertical(top: Radius.circular(8)),
+                TweenAnimationBuilder<double>(
+                  tween: Tween(begin: 0, end: barH),
+                  // Left to right, a few ms apart, so the week sweeps in.
+                  duration: Duration(milliseconds: 550 + i * 70),
+                  curve: Curves.easeOutCubic,
+                  builder: (_, h, _) => Container(
+                    height: h,
+                    margin: const EdgeInsets.symmetric(horizontal: 5),
+                    decoration: BoxDecoration(
+                      color: g == null
+                          ? (isToday ? color : color.withValues(alpha: 0.45))
+                          : null,
+                      gradient: g == null
+                          ? null
+                          : LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: isToday
+                                  ? g
+                                  : g
+                                      .map((c) => c.withValues(alpha: 0.5))
+                                      .toList(),
+                            ),
+                      borderRadius:
+                          const BorderRadius.vertical(top: Radius.circular(8)),
+                    ),
                   ),
                 ),
                 const SizedBox(height: 6),

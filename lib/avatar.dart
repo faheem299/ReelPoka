@@ -115,10 +115,16 @@ class _AvatarPickerState extends State<_AvatarPicker> {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Text('Choose your avatar',
+            Text('Your avatar',
                 style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 16),
-            AvatarWidget(avatar: value, radius: 44),
+            AnimatedSwitcher(
+              duration: const Duration(milliseconds: 260),
+              switchInCurve: Curves.easeOutBack,
+              transitionBuilder: (c, a) => ScaleTransition(scale: a, child: c),
+              child: AvatarWidget(
+                  key: ValueKey(value), avatar: value, radius: 44),
+            ),
             const SizedBox(height: 20),
             Wrap(
               spacing: 10,
@@ -128,17 +134,23 @@ class _AvatarPickerState extends State<_AvatarPicker> {
                 for (final e in avatarAnimals.keys)
                   GestureDetector(
                     onTap: () => setState(() => _animal = e),
-                    child: Container(
-                      padding: const EdgeInsets.all(3),
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: e == _animal ? cs.primary : Colors.transparent,
-                          width: 2,
+                    child: AnimatedScale(
+                      scale: e == _animal ? 1.1 : 1.0,
+                      duration: const Duration(milliseconds: 180),
+                      curve: Curves.easeOutBack,
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 180),
+                        padding: const EdgeInsets.all(3),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color:
+                                e == _animal ? cs.primary : Colors.transparent,
+                            width: 2,
+                          ),
                         ),
+                        child: AvatarWidget(avatar: '$e:$_color', radius: 22),
                       ),
-                      child: AvatarWidget(
-                          avatar: '$e:$_color', radius: 22),
                     ),
                   ),
               ],
@@ -152,7 +164,8 @@ class _AvatarPickerState extends State<_AvatarPicker> {
                 for (var i = 0; i < avatarColors.length; i++)
                   GestureDetector(
                     onTap: () => setState(() => _color = i),
-                    child: Container(
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 180),
                       width: 34,
                       height: 34,
                       decoration: BoxDecoration(

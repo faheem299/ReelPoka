@@ -1,30 +1,17 @@
-// // This is a basic Flutter widget test.
-// //
-// // To perform an interaction with a widget in your test, use the WidgetTester
-// // utility in the flutter_test package. For example, you can send tap and scroll
-// // gestures. You can also use WidgetTester to find child widgets in the widget
-// // tree, read text, and verify that the values of widget properties are correct.
+import 'package:flutter_test/flutter_test.dart';
+import 'package:reel_counter/avatar.dart';
+import 'package:reel_counter/main.dart';
 
-// import 'package:flutter/material.dart';
-// import 'package:flutter_test/flutter_test.dart';
+void main() {
+  test('formatDistance picks the right unit', () {
+    expect(formatDistance(42), '42 cm');
+    expect(formatDistance(250), '2.50 m');
+    expect(formatDistance(150000), '1.50 km');
+  });
 
-// import 'package:reel_counter/main.dart';
-
-// void main() {
-//   testWidgets('Counter increments smoke test', (WidgetTester tester) async {
-//     // Build our app and trigger a frame.
-//     await tester.pumpWidget(const MyApp());
-
-//     // Verify that our counter starts at 0.
-//     expect(find.text('0'), findsOneWidget);
-//     expect(find.text('1'), findsNothing);
-
-//     // Tap the '+' icon and trigger a frame.
-//     await tester.tap(find.byIcon(Icons.add));
-//     await tester.pump();
-
-//     // Verify that our counter has incremented.
-//     expect(find.text('0'), findsNothing);
-//     expect(find.text('1'), findsOneWidget);
-//   });
-// }
+  test('parseAvatar falls back on bad input', () {
+    expect(parseAvatar('cat:3'), (animal: 'cat', color: 3));
+    expect(parseAvatar('nope:99'), (animal: 'fox', color: 0));
+    expect(parseAvatar(null), (animal: 'fox', color: 0));
+  });
+}

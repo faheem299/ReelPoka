@@ -6,7 +6,16 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 
-const baseUrl = 'http://192.168.0.51:8000'; 
+// Pick the server at build time:
+//   flutter build apk --dart-define=API_URL=https://your-app.herokuapp.com
+// Without it, debug runs talk to the local dev server.
+const baseUrl = String.fromEnvironment(
+  'API_URL',
+  defaultValue: 'http://192.168.0.51:8000',
+);
+
+// Heroku may need a few seconds to wake a sleeping server.
+const _timeout = Duration(seconds: 25);
 
 class ApiException implements Exception {
   final int status; // 0 = couldn't reach the server
@@ -88,7 +97,7 @@ class Api {
 
   Future<List<dynamic>> friendsToday() async =>
       await _call('GET', '/friends/today') as List<dynamic>;
-  
+
   Future<List<dynamic>> leaderboard() async => await _call(
       'GET', '/leaderboard?day=${dateKey(DateTime.now())}') as List<dynamic>;
 
@@ -134,12 +143,11 @@ class Api {
 
   Future<dynamic> _call(String method, String path,
       {Object? body, bool auth = true}) async {
-    const timeout = Duration(seconds: 10);
     try {
-      var res = await _raw(method, path, body, auth: auth).timeout(timeout);
+      var res = await _raw(method, path, body, auth: auth).timeout(_timeout);
       if (auth && res.statusCode == 401 && _refresh != null) {
         if (await _refreshTokens()) {
-          res = await _raw(method, path, body, auth: auth).timeout(timeout);
+          res = await _raw(method, path, body, auth: auth).timeout(_timeout);
         }
       }
       if (res.statusCode >= 200 && res.statusCode < 300) {
@@ -164,7 +172,7 @@ class Api {
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({'refresh_token': _refresh}),
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(_timeout);
       if (res.statusCode == 200) {
         await _save(jsonDecode(res.body) as Map<String, dynamic>);
         return true;

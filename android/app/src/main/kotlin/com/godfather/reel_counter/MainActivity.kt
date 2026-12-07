@@ -69,35 +69,37 @@ class MainActivity : FlutterActivity() {
                     }
 
                     "getDistanceStats" -> {
-    val p = prefs()
-    val today = p.getFloat(ReelAccessibilityService.todayDistKey(), 0f).toDouble()
-    val week = (0..6).sumOf {
-        p.getFloat(ReelAccessibilityService.distKeyForDaysAgo(it), 0f).toDouble()
-    }
-    val total = p.all
-        .filterKeys { it.startsWith("dist_") }
-        .values
-        .sumOf { ((it as? Float) ?: 0f).toDouble() }
-    result.success(mapOf("today" to today, "week" to week, "total" to total))
+                        val p = prefs()
+                        val today =
+                            p.getFloat(ReelAccessibilityService.todayDistKey(), 0f).toDouble()
+                        val week = (0..6).sumOf {
+                            p.getFloat(ReelAccessibilityService.distKeyForDaysAgo(it), 0f)
+                                .toDouble()
+                        }
+                        val total = p.all
+                            .filterKeys { it.startsWith("dist_") }
+                            .values
+                            .sumOf { ((it as? Float) ?: 0f).toDouble() }
+                        result.success(mapOf("today" to today, "week" to week, "total" to total))
+                    }
 
+                    "getDistanceHistory" -> {
+                        val days = call.argument<Int>("days") ?: 7
+                        val list = (days - 1 downTo 0).map {
+                            prefs().getFloat(ReelAccessibilityService.distKeyForDaysAgo(it), 0f)
+                                .toDouble()
+                        }
+                        result.success(list)
+                    }
 
-}
+                    "getTheme" -> result.success(prefs().getString("theme_id", "default"))
 
-"getDistanceHistory" -> {
-    val days = call.argument<Int>("days") ?: 7
-    val list = (days - 1 downTo 0).map {
-        prefs().getFloat(ReelAccessibilityService.distKeyForDaysAgo(it), 0f).toDouble()
-    }
-    result.success(list)
-}
+                    "setTheme" -> {
+                        val id = call.argument<String>("id") ?: "default"
+                        prefs().edit().putString("theme_id", id).apply()
+                        result.success(null)
+                    }
 
-"getTheme" -> result.success(prefs().getString("theme_id", "default"))
-
-"setTheme" -> {
-    val id = call.argument<String>("id") ?: "default"
-    prefs().edit().putString("theme_id", id).apply()
-    result.success(null)
-}
                     else -> result.notImplemented()
                 }
             }

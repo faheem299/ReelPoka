@@ -4,4 +4,7 @@
          to allow setting breakpoints, to provide hot reload, etc.
     -->
     <uses-permission android:name="android.permission.INTERNET"/>
+    <!-- Debug builds only: allow plain http so the app can reach the local
+         dev server. Release builds require https (the Heroku URL). -->
+    <application android:usesCleartextTraffic="true" />
 </manifest>
