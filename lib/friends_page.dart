@@ -1,9 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'api.dart';
 import 'main.dart' show formatDistance;
-import 'avatar.dart';
+import 'photo.dart';
 
 class FriendsPage extends StatefulWidget {
   const FriendsPage({super.key});
@@ -85,23 +86,50 @@ class _FriendsPageState extends State<FriendsPage> {
       ..showSnackBar(SnackBar(content: Text(msg)));
   }
 
+  final _adding = <String>{}; // usernames with a request on its way
+
   Future<void> _add(String username) async {
+    if (!_adding.add(username)) return; // ignore double taps
+    setState(() {});
     try {
       final s = await Api.instance.sendRequest(username);
+      HapticFeedback.lightImpact();
       _toast(s == 'accepted'
           ? 'You are now friends with $username'
           : 'Request sent to $username');
-      _search.clear();
-      setState(() => _results = null);
+      // Update the row in place, so you can add a few people in a row.
+      final status = s == 'accepted' ? 'friend' : 'sent';
+      if (mounted && _results != null) {
+        setState(() => _results = [
+              for (final u in _results!)
+                u['username'] == username ? {...u as Map, 'status': status} : u,
+            ]);
+      }
       await _load();
     } on ApiException catch (e) {
       _toast(e.message);
+    } finally {
+      _adding.remove(username);
+      if (mounted) setState(() {});
     }
+  }
+
+  Future<void> _decline(int requestId, int userId, String username) async {
+    setState(() =>
+        _requests = _requests.where((r) => r['id'] != requestId).toList());
+    try {
+      await Api.instance.removeFriend(userId);
+      _toast('Declined $username');
+    } on ApiException catch (e) {
+      _toast(e.message);
+    }
+    await _load();
   }
 
   Future<void> _accept(int id) async {
     try {
       await Api.instance.acceptRequest(id);
+      HapticFeedback.lightImpact();
       await _load();
     } on ApiException catch (e) {
       _toast(e.message);
@@ -187,7 +215,11 @@ class _FriendsPageState extends State<FriendsPage> {
                       Text(_medals[(r['rank'] as int) - 1],
                           style: const TextStyle(fontSize: 24)),
                       const SizedBox(width: 8),
-                      AvatarWidget(avatar: r['avatar'] as String?),
+                      ProfilePhoto(
+                        userId: r['id'] as int,
+                        version: r['photo'] as int?,
+                        name: r['username'] as String,
+                      ),
                     ],
                   ),
                   title: Text(
@@ -250,7 +282,8 @@ class _FriendsPageState extends State<FriendsPage> {
       child: Card(
         margin: const EdgeInsets.symmetric(vertical: 4),
         child: ListTile(
-          leading: AvatarWidget(avatar: f['avatar'] as String?),
+          leading: ProfilePhoto(
+              userId: id, version: f['photo'] as int?, name: name),
           title: Text('${_medal(id)}$name'),
           subtitle: Text(_ago(f['updated_at'] as String?)),
           trailing: Column(
@@ -278,19 +311,68 @@ class _FriendsPageState extends State<FriendsPage> {
             padding: EdgeInsets.all(8),
             child: Text('Nobody has that username. Check the spelling.'),
           ),
-        for (final u in _results!)
-          ListTile(
-            contentPadding: const EdgeInsets.symmetric(horizontal: 4),
-            leading: AvatarWidget(avatar: u['avatar'] as String?),
-            title: Text(u['username'] as String),
-            trailing: FilledButton.tonalIcon(
-              onPressed: () => _add(u['username'] as String),
-              icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
-              label: const Text('Add'),
+        for (final (i, u) in _results!.indexed)
+          FadeSlideIn(
+            key: ValueKey('result-${u['id']}'),
+            index: i,
+            child: ListTile(
+              contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+              leading: ProfilePhoto(
+                userId: u['id'] as int,
+                version: u['photo'] as int?,
+                name: u['username'] as String,
+              ),
+              title: Text(u['username'] as String),
+              trailing: AnimatedSwitcher(
+                duration: const Duration(milliseconds: 220),
+                transitionBuilder: (c, a) =>
+                    FadeTransition(opacity: a, child: ScaleTransition(scale: a, child: c)),
+                child: _resultAction(u as Map),
+              ),
             ),
           ),
       ],
     );
+  }
+
+  Widget _resultAction(Map u) {
+    final name = u['username'] as String;
+    final status = u['status'] as String?;
+    if (_adding.contains(name)) {
+      return const SizedBox.square(
+        key: ValueKey('adding'),
+        dimension: 24,
+        child: CircularProgressIndicator(strokeWidth: 2),
+      );
+    }
+    switch (status) {
+      case 'friend':
+        return const Chip(
+          key: ValueKey('friend'),
+          avatar: Icon(Icons.check_rounded, size: 18),
+          label: Text('Friends'),
+        );
+      case 'sent':
+        return const Chip(
+          key: ValueKey('sent'),
+          avatar: Icon(Icons.schedule_rounded, size: 18),
+          label: Text('Requested'),
+        );
+      case 'received':
+        // Adding someone who already asked you accepts their request.
+        return FilledButton(
+          key: const ValueKey('received'),
+          onPressed: () => _add(name),
+          child: const Text('Accept'),
+        );
+      default:
+        return FilledButton.tonalIcon(
+          key: const ValueKey('add'),
+          onPressed: () => _add(name),
+          icon: const Icon(Icons.person_add_alt_1_rounded, size: 18),
+          label: const Text('Add'),
+        );
+    }
   }
 
   Widget _mainList(String today) {
@@ -310,14 +392,30 @@ class _FriendsPageState extends State<FriendsPage> {
               if (_requests.isNotEmpty) _label('Requests'),
               for (final r in _requests)
                 Card(
+                  key: ValueKey('request-${r['id']}'),
                   margin: const EdgeInsets.symmetric(vertical: 4),
                   child: ListTile(
-                    leading: AvatarWidget(avatar: r['from_avatar'] as String?),
+                    leading: ProfilePhoto(
+                      userId: r['from_id'] as int,
+                      version: r['from_photo'] as int?,
+                      name: r['from_username'] as String,
+                    ),
                     title: Text(r['from_username'] as String),
                     subtitle: const Text('wants to be your friend'),
-                    trailing: FilledButton(
-                      onPressed: () => _accept(r['id'] as int),
-                      child: const Text('Accept'),
+                    trailing: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        IconButton(
+                          tooltip: 'Decline',
+                          icon: const Icon(Icons.close_rounded),
+                          onPressed: () => _decline(r['id'] as int,
+                              r['from_id'] as int, r['from_username'] as String),
+                        ),
+                        FilledButton(
+                          onPressed: () => _accept(r['id'] as int),
+                          child: const Text('Accept'),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -329,10 +427,7 @@ class _FriendsPageState extends State<FriendsPage> {
         if (_friends.isNotEmpty) _topThree(),
         _label('Friends'),
         if (!_loaded && _error == null)
-          const Padding(
-            padding: EdgeInsets.all(24),
-            child: Center(child: CircularProgressIndicator()),
-          ),
+          for (var i = 0; i < 3; i++) const _SkeletonRow(),
         if (_loaded && _friends.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 32),
@@ -346,7 +441,12 @@ class _FriendsPageState extends State<FriendsPage> {
               ],
             ),
           ),
-        for (final f in _friends) _friendTile(f, today),
+        for (final (i, f) in _friends.indexed)
+          FadeSlideIn(
+            key: ValueKey('friend-row-${f['id']}'),
+            index: i,
+            child: _friendTile(f, today),
+          ),
         if (_friends.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(top: 10),
@@ -421,6 +521,126 @@ class _FriendsPageState extends State<FriendsPage> {
               child: _results != null ? _searchResults() : _mainList(today),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+
+/// Fades and slides a row in once, a little after the row above it, so a
+/// list arrives as a quick cascade instead of all at once.
+class FadeSlideIn extends StatefulWidget {
+  final int index;
+  final Widget child;
+  const FadeSlideIn({super.key, required this.index, required this.child});
+
+  @override
+  State<FadeSlideIn> createState() => _FadeSlideInState();
+}
+
+class _FadeSlideInState extends State<FadeSlideIn>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 320),
+  );
+  late final Animation<double> _a =
+      CurvedAnimation(parent: _c, curve: Curves.easeOutCubic);
+  Timer? _delay;
+
+  @override
+  void initState() {
+    super.initState();
+    // Only the first several rows wait; rows further down are off screen.
+    final wait = Duration(milliseconds: 45 * widget.index.clamp(0, 8));
+    _delay = Timer(wait, () {
+      if (mounted) _c.forward();
+    });
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) _c.value = 1;
+  }
+
+  @override
+  void dispose() {
+    _delay?.cancel();
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => FadeTransition(
+        opacity: _a,
+        child: SlideTransition(
+          position: Tween(begin: const Offset(0, 0.15), end: Offset.zero)
+              .animate(_a),
+          child: widget.child,
+        ),
+      );
+}
+
+/// A grey stand-in row that gently pulses while friends load.
+class _SkeletonRow extends StatefulWidget {
+  const _SkeletonRow();
+
+  @override
+  State<_SkeletonRow> createState() => _SkeletonRowState();
+}
+
+class _SkeletonRowState extends State<_SkeletonRow>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 900),
+  )..repeat(reverse: true);
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final base = Theme.of(context).colorScheme.onSurface;
+    Widget bar(double w, double h) => Container(
+          width: w,
+          height: h,
+          decoration: BoxDecoration(
+            color: base.withValues(alpha: 0.12),
+            borderRadius: BorderRadius.circular(h / 2),
+          ),
+        );
+    return FadeTransition(
+      opacity: Tween(begin: 0.5, end: 1.0).animate(_c),
+      child: Card(
+        margin: const EdgeInsets.symmetric(vertical: 4),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+          child: Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                decoration: BoxDecoration(
+                  color: base.withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                ),
+              ),
+              const SizedBox(width: 16),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [bar(110, 12), const SizedBox(height: 8), bar(70, 10)],
+                ),
+              ),
+              bar(56, 14),
+            ],
+          ),
         ),
       ),
     );

@@ -11,7 +11,7 @@ import 'package:http/http.dart' as http;
 // Without it, debug runs talk to the local dev server.
 const baseUrl = String.fromEnvironment(
   'API_URL',
-  defaultValue: 'http://192.168.0.51:8000',
+  defaultValue: 'https://reelpoka-api-65f3fb19015c.herokuapp.com',
 );
 
 // Heroku may need a few seconds to wake a sleeping server.
@@ -53,7 +53,17 @@ class Api {
     loggedIn.value = true;
   }
 
+  /// Run on log out, e.g. to delete other people's photos from the phone.
+  final logoutHooks = <Future<void> Function()>[];
+
   Future<void> logout() async {
+    for (final hook in logoutHooks) {
+      try {
+        await hook();
+      } catch (e) {
+        debugPrint('logout hook failed: $e');
+      }
+    }
     _access = null;
     _refresh = null;
     await _store.delete(key: 'access');
@@ -78,8 +88,23 @@ class Api {
   Future<Map<String, dynamic>> me() async =>
       await _call('GET', '/auth/me') as Map<String, dynamic>;
 
-  Future<void> setAvatar(String avatar) =>
-      _call('PUT', '/auth/me/avatar', body: {'avatar': avatar});
+  // ---------- Profile photo ----------
+
+  /// Uploads a JPEG and returns the photo's new version.
+  Future<int> uploadPhoto(Uint8List jpeg) async {
+    final data = await _call('PUT', '/auth/me/photo', body: jpeg);
+    return (data as Map<String, dynamic>)['photo'] as int;
+  }
+
+  Future<void> removePhoto() => _call('DELETE', '/auth/me/photo');
+
+  /// A user's photo, or null if they have none (or you can't see it).
+  Future<Uint8List?> photoBytes(int userId) async {
+    final res = await _send('GET', '/users/$userId/photo');
+    if (res.statusCode == 200) return res.bodyBytes;
+    if (res.statusCode == 404) return null;
+    throw ApiException(res.statusCode, _detail(res));
+  }
 
   // ---------- Sync ----------
 
@@ -123,11 +148,17 @@ class Api {
   Future<http.Response> _raw(String method, String path, Object? body,
       {required bool auth}) {
     final uri = Uri.parse('$baseUrl$path');
+    // Bytes go up as they are (photos); anything else is sent as JSON.
+    final isBytes = body is Uint8List;
     final headers = {
-      'Content-Type': 'application/json',
+      'Content-Type': isBytes ? 'image/jpeg' : 'application/json',
       if (auth && _access != null) 'Authorization': 'Bearer $_access',
     };
-    final b = body == null ? null : jsonEncode(body);
+    final Object? b = body == null
+        ? null
+        : isBytes
+            ? body
+            : jsonEncode(body);
     switch (method) {
       case 'GET':
         return http.get(uri, headers: headers);
@@ -141,7 +172,9 @@ class Api {
     throw ArgumentError('Unknown method $method');
   }
 
-  Future<dynamic> _call(String method, String path,
+  /// Sends a request, refreshing the login once if it has expired.
+  /// Returns the response whatever its status; network problems throw.
+  Future<http.Response> _send(String method, String path,
       {Object? body, bool auth = true}) async {
     try {
       var res = await _raw(method, path, body, auth: auth).timeout(_timeout);
@@ -150,11 +183,7 @@ class Api {
           res = await _raw(method, path, body, auth: auth).timeout(_timeout);
         }
       }
-      if (res.statusCode >= 200 && res.statusCode < 300) {
-        if (res.body.isEmpty) return null;
-        return jsonDecode(utf8.decode(res.bodyBytes));
-      }
-      throw ApiException(res.statusCode, _detail(res));
+      return res;
     } on TimeoutException {
       throw ApiException(0, "Can't reach the server");
     } on SocketException {
@@ -162,6 +191,16 @@ class Api {
     } on http.ClientException {
       throw ApiException(0, "Can't reach the server");
     }
+  }
+
+  Future<dynamic> _call(String method, String path,
+      {Object? body, bool auth = true}) async {
+    final res = await _send(method, path, body: body, auth: auth);
+    if (res.statusCode >= 200 && res.statusCode < 300) {
+      if (res.body.isEmpty) return null;
+      return jsonDecode(utf8.decode(res.bodyBytes));
+    }
+    throw ApiException(res.statusCode, _detail(res));
   }
 
   Future<bool> _refreshTokens() async {

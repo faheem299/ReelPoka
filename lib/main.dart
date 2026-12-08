@@ -1,13 +1,16 @@
 import 'dart:async';
 import 'package:flutter/cupertino.dart' show CupertinoPageTransitionsBuilder;
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/services.dart';
+import 'account.dart';
 import 'api.dart';
 import 'auth_page.dart';
 import 'friends_page.dart';
-import 'avatar.dart';
 import 'about_page.dart';
 import 'intro.dart';
+import 'photo.dart';
+import 'profile_page.dart';
 const _channel = MethodChannel('reel_counter/native');
 
 TextStyle anton({
@@ -372,8 +375,78 @@ final List<AppTheme> appThemes = [
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // On log out, forget who was logged in and delete friends' photos.
+  Api.instance.logoutHooks.add(() async {
+    Account.instance.clear();
+    await PhotoCache.instance.clear();
+  });
   await Api.instance.load();
   runApp(const ReelCounterApp());
+}
+
+/// Asks for a daily limit from 1 to 1000. Null if cancelled.
+Future<int?> askDailyLimit(BuildContext context, int current) =>
+    showDialog<int>(
+        context: context, builder: (_) => _LimitDialog(current: current));
+
+class _LimitDialog extends StatefulWidget {
+  final int current;
+  const _LimitDialog({required this.current});
+
+  @override
+  State<_LimitDialog> createState() => _LimitDialogState();
+}
+
+class _LimitDialogState extends State<_LimitDialog> {
+  // Owned here, so it lives exactly as long as the dialog (including its
+  // closing animation).
+  late final _text = TextEditingController(text: '${widget.current}')
+    ..selection = TextSelection(
+        baseOffset: 0, extentOffset: '${widget.current}'.length);
+  String? _error;
+
+  @override
+  void dispose() {
+    _text.dispose();
+    super.dispose();
+  }
+
+  void _save() {
+    final v = int.tryParse(_text.text.trim());
+    if (v == null || v < 1 || v > 1000) {
+      setState(() => _error = 'Enter a number from 1 to 1000');
+      return;
+    }
+    Navigator.pop(context, v);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Daily limit'),
+      content: TextField(
+        controller: _text,
+        autofocus: true,
+        keyboardType: TextInputType.number,
+        inputFormatters: [
+          FilteringTextInputFormatter.digitsOnly,
+          LengthLimitingTextInputFormatter(4),
+        ],
+        onSubmitted: (_) => _save(),
+        decoration: InputDecoration(
+          suffixText: 'reels a day',
+          errorText: _error,
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(onPressed: _save, child: const Text('Save')),
+      ],
+    );
+  }
 }
 
 class ReelCounterApp extends StatefulWidget {
@@ -388,11 +461,27 @@ class _ReelCounterAppState extends State<ReelCounterApp> {
   // The opening animation plays once per app start, not when coming back
   // from the background (this state survives that).
   bool _introDone = false;
+  final _navigator = GlobalKey<NavigatorState>();
 
   @override
   void initState() {
     super.initState();
     _loadTheme();
+    Api.instance.loggedIn.addListener(_onLogin);
+  }
+
+  @override
+  void dispose() {
+    Api.instance.loggedIn.removeListener(_onLogin);
+    super.dispose();
+  }
+
+  // Logging out (or the login expiring) closes any open screens, so the
+  // login page isn't hidden behind Friends or Profile.
+  void _onLogin() {
+    if (!Api.instance.loggedIn.value) {
+      _navigator.currentState?.popUntil((r) => r.isFirst);
+    }
   }
 
   Future<void> _loadTheme() async {
@@ -417,6 +506,7 @@ class _ReelCounterAppState extends State<ReelCounterApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
+      navigatorKey: _navigator,
       title: 'Reelpoka',
       debugShowCheckedModeBanner: false,
       theme: _theme.data,
@@ -471,7 +561,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   double _distWeek = 0;
   double _distTotal = 0;
   Timer? _timer;
-  String _avatar = defaultAvatar;
+  int _requests = 0; // friend requests waiting, shown on the Friends button
 
   // ---- server sync ----
   String? _syncedDay;
@@ -487,6 +577,7 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _refresh(forceSync: true);
     _loadMe();
+    _loadRequests();
     _timer = Timer.periodic(const Duration(seconds: 2), (_) => _refresh());
   }
 
@@ -499,7 +590,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed) _refresh(forceSync: true);
+    if (state == AppLifecycleState.resumed) {
+      _refresh(forceSync: true);
+      _loadRequests();
+    }
   }
 
   Future<void> _refresh({bool forceSync = false}) async {
@@ -517,6 +611,24 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       final dist =
           await _channel.invokeMapMethod<String, dynamic>('getDistanceStats');
       if (!mounted) return;
+      // This runs every 2 seconds. Rebuild only when something changed, so
+      // scrolling and animations aren't interrupted for nothing.
+      final same = count == _count &&
+          limit == _limit &&
+          limitEnabled == _limitEnabled &&
+          enabled == _serviceEnabled &&
+          (raw == null || raw.length != 7 || listEquals(raw, _history)) &&
+          (distRaw == null ||
+              distRaw.length != 7 ||
+              listEquals(distRaw, _distHistory)) &&
+          (dist == null ||
+              ((dist['today'] as num?)?.toDouble() ?? 0) == _distToday &&
+                  ((dist['week'] as num?)?.toDouble() ?? 0) == _distWeek &&
+                  ((dist['total'] as num?)?.toDouble() ?? 0) == _distTotal);
+      if (same) {
+        _sync(force: forceSync);
+        return;
+      }
       setState(() {
         _count = count;
         _limit = limit;
@@ -567,27 +679,18 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
 
   Future<void> _loadMe() async {
     try {
-      final me = await Api.instance.me();
-      if (mounted) {
-        setState(() => _avatar = (me['avatar'] as String?) ?? defaultAvatar);
-      }
+      await Account.instance.load();
     } on ApiException catch (e) {
       debugPrint('me failed: $e');
     }
   }
 
-  Future<void> _changeAvatar() async {
-    final picked = await pickAvatar(context, _avatar);
-    if (picked == null || picked == _avatar) return;
-    final old = _avatar;
-    setState(() => _avatar = picked);
+  Future<void> _loadRequests() async {
     try {
-      await Api.instance.setAvatar(picked);
+      final n = (await Api.instance.incomingRequests()).length;
+      if (mounted && n != _requests) setState(() => _requests = n);
     } on ApiException catch (e) {
-      if (!mounted) return;
-      setState(() => _avatar = old);
-      ScaffoldMessenger.of(context)
-          .showSnackBar(SnackBar(content: Text(e.message)));
+      debugPrint('requests failed: $e');
     }
   }
 
@@ -601,8 +704,15 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _changeLimit(int delta) async {
-    final newLimit = (_limit + delta).clamp(1, 1000).toInt();
+  Future<void> _changeLimit(int delta) => _setLimit(_limit + delta);
+
+  Future<void> _typeLimit() async {
+    final v = await askDailyLimit(context, _limit);
+    if (v != null) await _setLimit(v);
+  }
+
+  Future<void> _setLimit(int value) async {
+    final newLimit = value.clamp(1, 1000).toInt();
     if (newLimit == _limit) return;
     HapticFeedback.selectionClick();
     setState(() => _limit = newLimit);
@@ -616,13 +726,23 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   Future<void> _openSettings() =>
       _channel.invokeMethod('openAccessibilitySettings');
 
-  void _open(Widget page) =>
+  Future<void> _open(Widget page) =>
       Navigator.push(context, MaterialPageRoute(builder: (_) => page));
+
+  Future<void> _openFriends() async {
+    await _open(const FriendsPage());
+    _loadRequests(); // you may have accepted some
+  }
+
+  void _openProfile() => _open(ProfilePage(
+        onAbout: () => _open(const AboutPage()),
+        onLogout: Api.instance.logout,
+      ));
 
   // ---------- Theme picker ----------
 
-  void _pickTheme() {
-    showModalBottomSheet(
+  Future<void> _pickTheme() {
+    return showModalBottomSheet<void>(
       context: context,
       builder: (ctx) => SafeArea(
         child: Column(
@@ -652,19 +772,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         ),
       ),
     );
-  }
-
-  void _onMenu(String value) {
-    switch (value) {
-      case 'avatar':
-        _changeAvatar();
-      case 'theme':
-        _pickTheme();
-      case 'about':
-        _open(const AboutPage());
-      case 'logout':
-        Api.instance.logout();
-    }
   }
 
   // ---------- Themed building blocks ----------
@@ -879,10 +986,21 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
               ),
               Expanded(
                 child: Center(
-                  child: _SlideNumber(
-                    value: _limit,
-                    style: tt.headlineMedium
-                        ?.copyWith(fontWeight: FontWeight.bold),
+                  child: Tooltip(
+                    message: 'Type a limit',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(12),
+                      onTap: _typeLimit,
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 16, vertical: 4),
+                        child: _SlideNumber(
+                          value: _limit,
+                          style: tt.headlineMedium
+                              ?.copyWith(fontWeight: FontWeight.bold),
+                        ),
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -894,7 +1012,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             ],
           ),
           const SizedBox(height: 6),
-          Text('Hold a button to change by 10', style: tt.bodySmall),
+          Text('Tap the number to type it. Hold − or + to change by 10.',
+              textAlign: TextAlign.center, style: tt.bodySmall),
         ],
       ),
     );
@@ -952,43 +1071,40 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
         title: Text(_style == ThemeStyle.cyber ? 'REELPOKA' : 'Reelpoka'),
         actions: [
           IconButton(
-            tooltip: 'Friends',
-            icon: const Icon(Icons.people_alt_rounded),
-            onPressed: () => _open(const FriendsPage()),
+            tooltip: 'Theme',
+            icon: const Icon(Icons.palette_rounded),
+            onPressed: _pickTheme,
           ),
-          PopupMenuButton<String>(
-            tooltip: 'Account',
-            onSelected: _onMenu,
-            position: PopupMenuPosition.under,
-            shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(16)),
-            itemBuilder: (_) => const [
-              PopupMenuItem(
-                value: 'avatar',
-                child: _MenuRow(Icons.face_rounded, 'Change avatar'),
-              ),
-              PopupMenuItem(
-                value: 'theme',
-                child: _MenuRow(Icons.palette_rounded, 'Theme'),
-              ),
-              PopupMenuItem(
-                value: 'about',
-                child: _MenuRow(Icons.info_outline_rounded, 'About'),
-              ),
-              PopupMenuDivider(),
-              PopupMenuItem(
-                value: 'logout',
-                child: _MenuRow(Icons.logout_rounded, 'Log out'),
-              ),
-            ],
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(4, 4, 16, 4),
-              child: AnimatedSwitcher(
-                duration: fast,
-                transitionBuilder: (c, a) =>
-                    ScaleTransition(scale: a, child: c),
-                child: AvatarWidget(
-                    key: ValueKey(_avatar), avatar: _avatar, radius: 17),
+          IconButton(
+            tooltip: _requests > 0
+                ? 'Friends, $_requests new request${_requests == 1 ? '' : 's'}'
+                : 'Friends',
+            icon: Badge(
+              isLabelVisible: _requests > 0,
+              label: Text('$_requests'),
+              child: const Icon(Icons.people_alt_rounded),
+            ),
+            onPressed: _openFriends,
+          ),
+          ValueListenableBuilder<Me?>(
+            valueListenable: Account.instance.me,
+            builder: (_, me, _) => Padding(
+              padding: const EdgeInsets.only(right: 10),
+              child: IconButton(
+                tooltip: 'Profile',
+                onPressed: _openProfile,
+                icon: me == null
+                    ? const Icon(Icons.account_circle_rounded, size: 34)
+                    : Hero(
+                        tag: myPhotoHeroTag,
+                        child: ProfilePhoto(
+                          userId: me.id,
+                          version: me.photo,
+                          name: me.username,
+                          radius: 17,
+                          fullResolution: true,
+                        ),
+                      ),
               ),
             ),
           ),
@@ -1162,21 +1278,6 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       ),
     );
   }
-}
-
-class _MenuRow extends StatelessWidget {
-  final IconData icon;
-  final String text;
-  const _MenuRow(this.icon, this.text);
-
-  @override
-  Widget build(BuildContext context) => Row(
-        children: [
-          Icon(icon, size: 20),
-          const SizedBox(width: 12),
-          Text(text),
-        ],
-      );
 }
 
 // Two overlapping dots showing a theme's reel and distance colours.

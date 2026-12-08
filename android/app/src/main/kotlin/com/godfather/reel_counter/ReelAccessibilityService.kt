@@ -277,10 +277,15 @@ class ReelAccessibilityService : AccessibilityService() {
     private fun inspect(profile: Profile, root: AccessibilityNodeInfo, now: Long): Inspect =
         when (profile.mode) {
             Mode.PAGER -> {
-                val pager = profile.pagerIds.firstNotNullOfOrNull {
-                    root.findAccessibilityNodeInfosByViewId(it).firstOrNull()
-                }
+                // The viewer can be loaded but off screen (Instagram keeps the
+                // Reels tab ready next to Home), so it must actually be showing.
+                val found = profile.pagerIds.flatMap { root.findAccessibilityNodeInfosByViewId(it) }
+                val pager = found.firstOrNull { isOnScreen(it) }
                 if (pager == null) {
+                    found.firstOrNull()?.let { n ->
+                        val r = Rect().also { n.getBoundsInScreen(it) }
+                        dump("reel viewer off screen", listOf("visible=${n.isVisibleToUser}", r.toShortString()), now)
+                    }
                     Inspect(false, null, true)
                 } else {
                     Inspect(true, signatureOf(visibleTexts(pager, 200), profile.textCount), false)
@@ -290,6 +295,16 @@ class ReelAccessibilityService : AccessibilityService() {
             Mode.IN_APP -> inspectInApp(profile, root, now)
             Mode.LABELS -> inspectLabels(profile, root, now, APP_HEADER_FRACTION)
         }
+
+    private fun isOnScreen(node: AccessibilityNodeInfo): Boolean {
+        val r = Rect()
+        node.getBoundsInScreen(r)
+        val dm = resources.displayMetrics
+        return pagerCoversScreen(
+            node.isVisibleToUser, r.left, r.top, r.right, r.bottom,
+            dm.widthPixels, dm.heightPixels
+        )
+    }
 
     // Chrome / Samsung Internet.
     // A reel URL is enough. On Facebook, reels opened from the feed keep a normal
