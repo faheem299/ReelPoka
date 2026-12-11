@@ -6,7 +6,6 @@ import android.graphics.Rect
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.util.Log
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.Toast
@@ -54,7 +53,6 @@ private class Inspect(
 private class AppState {
     var lastCheckAt = 0L
     var onReel = false
-    var loggedSig: String? = null
     val memory = ReelMemory()
     val pages = PageTurns()
     var turnStartedAt: Long? = null  // the pager turned to another reel; not looked at yet
@@ -108,7 +106,6 @@ private fun isOverlay(pkg: String): Boolean =
 class ReelAccessibilityService : AccessibilityService() {
 
     companion object {
-        const val TAG = "ReelCounter"
         const val PREFS = "reel_prefs"
         const val LIMIT_KEY = "daily_limit"
         const val LIMIT_ENABLED_KEY = "limit_enabled"
@@ -151,7 +148,6 @@ class ReelAccessibilityService : AccessibilityService() {
     private var blocking = false
     private var lastBlockAt = 0L
     private var lastDistBlockAt = 0L
-    private var lastDumpAt = 0L
     private val states = HashMap<String, AppState>()
 
     // Scroll distance tracking
@@ -218,7 +214,7 @@ class ReelAccessibilityService : AccessibilityService() {
         // another window is in front (coming back from WhatsApp, the shade down).
         val front = root.packageName?.toString()
         if (front != null && front != pkg) return
-        val ins = inspect(profile, root, now)
+        val ins = inspect(profile, root)
         st.onReel = ins.onReel
         val turnStartedAt = st.turnStartedAt
         st.turnStartedAt = null
@@ -242,20 +238,9 @@ class ReelAccessibilityService : AccessibilityService() {
             scrolled = profile.scrollFallback && type == AccessibilityEvent.TYPE_VIEW_SCROLLED,
             turnStartedAt = turnStartedAt
         )
-        if (ins.sig != null && ins.sig != st.loggedSig) {
-            st.loggedSig = ins.sig
-            Log.d(TAG, "sig: ${ins.sig}")
-        }
         if (!counted) return
 
-        val newCount = count + 1
-        prefs.edit().putInt(todayKey(), newCount).apply()
-        val how = when {
-            turnStartedAt != null -> " (swiped)"
-            ins.sig == null -> " (scrolled)"
-            else -> ""
-        }
-        Log.d(TAG, "Reel #$newCount / $limit ($pkg)$how")
+        prefs.edit().putInt(todayKey(), count + 1).apply()
     }
 
     // A scroll event from a reel pager: remember it if the pager turned to another reel.
@@ -264,38 +249,30 @@ class ReelAccessibilityService : AccessibilityService() {
         if (id !in profile.turnIds) return
         val startedAt = st.pages.scrolled(event.fromIndex, event.toIndex, now) ?: return
         st.turnStartedAt = startedAt
-        Log.d(TAG, "pager turned to ${event.fromIndex} (${event.packageName})")
     }
 
     // ---------- Per-app inspection ----------
 
-    private fun inspect(profile: Profile, root: AccessibilityNodeInfo, now: Long): Inspect =
+    private fun inspect(profile: Profile, root: AccessibilityNodeInfo): Inspect =
         when (profile.mode) {
             Mode.PAGER -> {
                 // The viewer can be loaded but off screen (Instagram keeps the
                 // Reels tab ready next to Home), so it must actually be showing.
                 // Ids are tried in order; most of the time the first one is found.
                 var pager: AccessibilityNodeInfo? = null
-                var offScreen: AccessibilityNodeInfo? = null
                 for (id in profile.pagerIds) {
-                    val found = root.findAccessibilityNodeInfosByViewId(id)
-                    pager = found.firstOrNull { isOnScreen(it) }
+                    pager = root.findAccessibilityNodeInfosByViewId(id).firstOrNull { isOnScreen(it) }
                     if (pager != null) break
-                    if (offScreen == null) offScreen = found.firstOrNull()
                 }
                 if (pager == null) {
-                    offScreen?.let { n ->
-                        val r = Rect().also { n.getBoundsInScreen(it) }
-                        dump("reel viewer off screen", listOf("visible=${n.isVisibleToUser}", r.toShortString()), now)
-                    }
                     Inspect(false, null)
                 } else {
                     Inspect(true, signatureOf(visibleTexts(pager, 200), profile.textCount))
                 }
             }
-            Mode.BROWSER -> inspectBrowser(profile, root, now)
-            Mode.IN_APP -> inspectInApp(profile, root, now)
-            Mode.LABELS -> inspectLabels(profile, root, now, APP_HEADER_FRACTION)
+            Mode.BROWSER -> inspectBrowser(profile, root)
+            Mode.IN_APP -> inspectInApp(profile, root)
+            Mode.LABELS -> inspectLabels(profile, root, APP_HEADER_FRACTION)
         }
 
     private fun isOnScreen(node: AccessibilityNodeInfo): Boolean {
@@ -311,22 +288,22 @@ class ReelAccessibilityService : AccessibilityService() {
     // Chrome / Samsung Internet.
     // A reel URL is enough. On Facebook, reels opened from the feed keep a normal
     // URL, so there the page is recognised by its "Reels" header instead.
-    private fun inspectBrowser(profile: Profile, root: AccessibilityNodeInfo, now: Long): Inspect {
+    private fun inspectBrowser(profile: Profile, root: AccessibilityNodeInfo): Inspect {
         val url = findUrl(root, false)
         return when {
             isReelUrl(url) -> Inspect(true, url)
-            isFacebookUrl(url) -> inspectLabels(profile, root, now, WEB_HEADER_FRACTION)
+            isFacebookUrl(url) -> inspectLabels(profile, root, WEB_HEADER_FRACTION)
             else -> Inspect(false, null)
         }
     }
 
     // Messenger: chats are never reels. Only its built-in browser (a WebView) can be
     // a reel screen, either by a reel link or by the Facebook "Reels" header.
-    private fun inspectInApp(profile: Profile, root: AccessibilityNodeInfo, now: Long): Inspect {
+    private fun inspectInApp(profile: Profile, root: AccessibilityNodeInfo): Inspect {
         if (findWebView(root) == null) return Inspect(false, null)
         val url = findUrl(root, true)
         if (url != null) return Inspect(true, url)
-        return inspectLabels(profile, root, now, WEB_HEADER_FRACTION)
+        return inspectLabels(profile, root, WEB_HEADER_FRACTION)
     }
 
     // The reel is identified by the longest author/caption labels on screen.
@@ -335,7 +312,6 @@ class ReelAccessibilityService : AccessibilityService() {
     private fun inspectLabels(
         profile: Profile,
         root: AccessibilityNodeInfo,
-        now: Long,
         topFraction: Float
     ): Inspect {
         val header = profile.header ?: return Inspect(false, null)
@@ -346,10 +322,7 @@ class ReelAccessibilityService : AccessibilityService() {
         val hasHeader = labels.any {
             it.first.equals(header, ignoreCase = true) && it.second < screenH * topFraction
         }
-        if (!hasHeader && !viewer) {
-            dumpScreen(root, now)
-            return Inspect(false, null)
-        }
+        if (!hasHeader && !viewer) return Inspect(false, null)
 
         if (viewer) {
             val vs = viewerSignature(labels, screenH)
@@ -362,10 +335,7 @@ class ReelAccessibilityService : AccessibilityService() {
             .sortedByDescending { it.length }
             .take(2)
 
-        if (body.isEmpty()) {
-            dump("reels labels", labels.map { it.first }, now)
-            return Inspect(true, null)
-        }
+        if (body.isEmpty()) return Inspect(true, null)
         return Inspect(true, body.joinToString("|") { it.take(50) })
     }
 
@@ -502,42 +472,6 @@ class ReelAccessibilityService : AccessibilityService() {
         return null
     }
 
-    // Debug: log what the screen exposes when we couldn't make a fingerprint.
-    private fun dump(what: String, texts: List<String>, now: Long) {
-        if (now - lastDumpAt < 2000) return
-        lastDumpAt = now
-        Log.d(TAG, "$what: ${texts.take(14).map { it.take(60) }}")
-    }
-
-    // Debug only: shows what the Facebook reel viewer exposes. Remove once fixed.
-    private fun dumpScreen(root: AccessibilityNodeInfo, now: Long) {
-        if (now - lastDumpAt < 2000) return
-        lastDumpAt = now
-        val rect = Rect()
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        var visited = 0
-        val lines = mutableListOf<String>()
-        while (queue.isNotEmpty() && visited < 250 && lines.size < 45) {
-            val node = queue.removeFirst()
-            visited++
-            if (node.isVisibleToUser) {
-                val label = (node.text?.toString()?.takeIf { it.isNotBlank() }
-                    ?: node.contentDescription?.toString())?.take(30)
-                val id = node.viewIdResourceName?.substringAfter(":id/")
-                val cls = node.className?.toString()?.substringAfterLast('.')
-                if (label != null || id != null || cls?.contains("Video") == true) {
-                    node.getBoundsInScreen(rect)
-                    lines.add("$cls|$id|$label|${rect.top}-${rect.bottom}")
-                }
-            }
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let { queue.add(it) }
-            }
-        }
-        Log.d(TAG, "fb screen: $lines")
-    }
-
     // ---------- Where does scrolling count? ----------
 
     private fun cached(key: String, compute: () -> Boolean): Boolean {
@@ -561,26 +495,18 @@ class ReelAccessibilityService : AccessibilityService() {
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var visited = 0
-        var found: String? = null
-        val ids = mutableListOf<String>()
-        while (queue.isNotEmpty() && visited < 300 && found == null) {
+        while (queue.isNotEmpty() && visited < 300) {
             val node = queue.removeFirst()
             visited++
             val id = node.viewIdResourceName
-            if (id != null) {
-                if (ids.size < 14) ids.add(id.substringAfter(":id/"))
-                if (IG_CHAT_ID_PARTS.any { id.contains(it, ignoreCase = true) }) found = id
+            if (id != null && IG_CHAT_ID_PARTS.any { id.contains(it, ignoreCase = true) }) {
+                return@cached true
             }
             for (i in 0 until node.childCount) {
                 node.getChild(i)?.let { queue.add(it) }
             }
         }
-        if (found != null) {
-            Log.d(TAG, "IG chat screen: $found")
-        } else {
-            dump("ig ids", ids, System.currentTimeMillis())
-        }
-        found != null
+        false
     }
 
     private fun countsForDistance(pkg: String): Boolean = when {
@@ -637,7 +563,6 @@ class ReelAccessibilityService : AccessibilityService() {
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val key = todayDistKey()
         prefs.edit().putFloat(key, prefs.getFloat(key, 0f) + pendingCm).apply()
-        Log.d(TAG, "dist +${"%.1f".format(pendingCm)} cm")
         pendingCm = 0f
     }
 
@@ -668,7 +593,6 @@ class ReelAccessibilityService : AccessibilityService() {
             "Scroll limit reached (${(usedCm / 100f).toInt()} m)",
             Toast.LENGTH_SHORT
         ).show()
-        Log.d(TAG, "Distance limit hit in $pkg")
         performGlobalAction(GLOBAL_ACTION_HOME)
     }
 
@@ -678,7 +602,6 @@ class ReelAccessibilityService : AccessibilityService() {
         if (blocking) return
         blocking = true
         Toast.makeText(this, "Reel limit reached ($count/$limit)", Toast.LENGTH_SHORT).show()
-        Log.d(TAG, "Blocked at $count / $limit")
         exitApp(0)
     }
 

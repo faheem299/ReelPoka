@@ -7,9 +7,9 @@ const _native = MethodChannel('reel_counter/native');
 
 // ---- Edit these ----
 const _name = 'Faheem Fayaz Ahammad';
-const _tagline = 'Curious';
+const _tagline = 'Curious\nTo define is to limit';
 const _bio =
-    "I built Reelpoka because during SPL my mind generates crazy ideas and they won't go";
+    "During SPL I started this because I had ideas in my head and they won't go";
 const _email = 'fayazfaheem01@gmail.com';
 const _github = 'github.com/Faheem299';
 const _linkedin = 'linkedin.com/in/faheemfayazahammad/';
@@ -28,8 +28,7 @@ const _links = [
   _Link(Icons.work_outline_rounded, 'LinkedIn', _linkedin, 'https://$_linkedin'),
 ];
 
-/// What Reelpoka is and who made it. The portrait is the page's one bold
-/// thing; everything around it stays quiet and follows the theme.
+/// What Reelpoka is and who made it. Follows the app's theme.
 class AboutPage extends StatefulWidget {
   const AboutPage({super.key});
 
@@ -145,24 +144,7 @@ class _AboutPageState extends State<AboutPage> {
 
             // The maker.
             Text('Made by', style: tt.titleSmall?.copyWith(color: quiet)),
-            const SizedBox(height: 12),
-            Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 360),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(20),
-                  child: AspectRatio(
-                    aspectRatio: 3 / 4,
-                    child: Image.asset(
-                      'assets/images/creator.jpg',
-                      fit: BoxFit.cover,
-                      semanticLabel: 'Portrait of $_name',
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 4),
             Text(
               _name,
               style: tt.headlineSmall?.copyWith(

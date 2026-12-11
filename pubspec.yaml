@@ -25,9 +25,6 @@ dev_dependencies:
 flutter:
   uses-material-design: true
 
-  assets:
-    - assets/images/creator.jpg
-
   fonts:
     - family: Anton
       fonts:

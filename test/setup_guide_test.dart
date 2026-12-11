@@ -60,6 +60,14 @@ void main() {
     return results;
   }
 
+  /// Whether the "Open app info" button can be pressed.
+  bool appInfoEnabled(WidgetTester tester) => tester
+      .widget<ButtonStyleButton>(find.ancestor(
+        of: find.text('Open app info'),
+        matching: find.byWidgetPredicate((w) => w is ButtonStyleButton),
+      ))
+      .enabled;
+
   testWidgets('shows the steps, and the button opens the switch',
       (tester) async {
     await openGuide(tester);
@@ -107,11 +115,31 @@ void main() {
     expect(unblock, findsOneWidget);
     expect(tester.getTopLeft(tryIt).dy, lessThan(tester.getTopLeft(unblock).dy));
 
+    // App info opened before that has no ⋮ option, so its button waits.
+    expect(appInfoEnabled(tester), isFalse);
+    expect(find.text('Do step 1 first'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Open settings').first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open settings').first);
+    await tester.pump();
+    expect(phone.calls, contains('openAccessibilitySettings'));
+
+    expect(appInfoEnabled(tester), isTrue);
+    expect(find.text('Do step 1 first'), findsNothing);
     await tester.ensureVisible(find.text('Open app info'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Open app info'));
     await tester.pump();
     expect(phone.calls, contains('openAppInfo'));
+  });
+
+  testWidgets('installed from a file: names the way through Settings too',
+      (tester) async {
+    phone.mayBeRestricted = true;
+    await openGuide(tester);
+    // Some phones' App info, opened from an app, may still lack ⋮.
+    expect(find.textContaining('Settings → Apps → Reelpoka'), findsOneWidget);
   });
 
   testWidgets('notices the switch going on by itself, then closes with true',

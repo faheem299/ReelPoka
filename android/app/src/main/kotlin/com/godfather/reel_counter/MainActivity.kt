@@ -90,7 +90,8 @@ class MainActivity : FlutterActivity() {
                             Intent(
                                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                                 Uri.fromParts("package", packageName, null)
-                            )
+                            ),
+                            fresh = true
                         )
                         result.success(null)
                     }
@@ -176,18 +177,25 @@ class MainActivity : FlutterActivity() {
         // Straight to Reelpoka's own switch, on phones that support it.
         val details = Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
             .putExtra(Intent.EXTRA_COMPONENT_NAME, service)
-        if (tryStart(details)) return
+        if (tryStart(details, fresh = true)) return
         // Otherwise the list, with Reelpoka highlighted where the phone supports it.
         val highlight = Bundle().apply { putString(":settings:fragment_args_key", service) }
         tryStart(
             Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
                 .putExtra(":settings:fragment_args_key", service)
-                .putExtra(":settings:show_fragment_args", highlight)
+                .putExtra(":settings:show_fragment_args", highlight),
+            fresh = true
         )
     }
 
-    private fun tryStart(intent: Intent): Boolean = try {
-        startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    // fresh: build the Settings page anew. Otherwise Android brings back a
+    // Settings screen left open earlier, as it was: an App info page opened
+    // before the switch was tried lacks "Allow restricted settings", and the
+    // switch's own button would land on App info instead of the switch.
+    private fun tryStart(intent: Intent, fresh: Boolean = false): Boolean = try {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (fresh) intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TASK)
+        startActivity(intent)
         true
     } catch (e: ActivityNotFoundException) {
         false

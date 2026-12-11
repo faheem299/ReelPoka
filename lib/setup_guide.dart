@@ -29,6 +29,9 @@ class _SetupGuidePageState extends State<SetupGuidePage>
   bool _on = false;
   String _brand = '';
   bool _mayBeRestricted = false;
+  // Android adds "Allow restricted settings" to App info only after the
+  // switch has been tried, so App info waits until the switch was opened.
+  bool _triedSwitch = false;
   Timer? _poll;
 
   @override
@@ -110,7 +113,10 @@ class _SetupGuidePageState extends State<SetupGuidePage>
     final tt = Theme.of(context).textTheme;
     final where = accessibilityListName(_brand);
     Widget openSettings() => FilledButton.icon(
-          onPressed: () => _call('openAccessibilitySettings'),
+          onPressed: () {
+            setState(() => _triedSwitch = true);
+            _call('openAccessibilitySettings');
+          },
           icon: const Icon(Icons.open_in_new_rounded),
           label: const Text('Open settings'),
         );
@@ -140,14 +146,26 @@ class _SetupGuidePageState extends State<SetupGuidePage>
             number: 2,
             title: 'Unblock it',
             body: 'Tap the button, then ⋮ in the top corner, then Allow '
-                'restricted settings. Some phones show it on the page '
-                'itself. Confirm with your PIN or fingerprint.\n'
-                "Not there? Do step 1 first. It only shows up after you've "
-                'tried the switch.',
-            action: OutlinedButton.icon(
-              onPressed: () => _call('openAppInfo'),
-              icon: const Icon(Icons.info_outline_rounded),
-              label: const Text('Open app info'),
+                'restricted settings. Some phones show it further down the '
+                'page instead. Confirm with your PIN or fingerprint.\n'
+                'No ⋮? Open Settings → Apps → Reelpoka yourself and look '
+                'there.',
+            action: Wrap(
+              spacing: 12,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                OutlinedButton.icon(
+                  onPressed:
+                      _triedSwitch ? () => _call('openAppInfo') : null,
+                  icon: const Icon(Icons.info_outline_rounded),
+                  label: const Text('Open app info'),
+                ),
+                if (!_triedSwitch)
+                  Text('Do step 1 first',
+                      style: tt.bodyMedium
+                          ?.copyWith(color: cs.onSurfaceVariant)),
+              ],
             ),
           ),
           _Step(
