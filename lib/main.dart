@@ -11,6 +11,7 @@ import 'about_page.dart';
 import 'intro.dart';
 import 'photo.dart';
 import 'profile_page.dart';
+import 'setup_guide.dart';
 const _channel = MethodChannel('reel_counter/native');
 
 TextStyle anton({
@@ -723,8 +724,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _openSettings() =>
-      _channel.invokeMethod('openAccessibilitySettings');
+  Future<void> _openSetupGuide() async {
+    await _open(const SetupGuidePage());
+    _refresh(); // hide the banner straight away if it's on now
+  }
 
   Future<void> _open(Widget page) =>
       Navigator.push(context, MaterialPageRoute(builder: (_) => page));
@@ -1131,9 +1134,10 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
                         leading: const Icon(Icons.visibility_off_rounded),
                         title: const Text('Counting is paused'),
                         subtitle: const Text(
-                            'Turn on Reelpoka in Accessibility settings.'),
+                            "One switch in Settings. We'll show you how."),
+                        onTap: _openSetupGuide,
                         trailing: FilledButton(
-                          onPressed: _openSettings,
+                          onPressed: _openSetupGuide,
                           child: const Text('Turn on'),
                         ),
                       ),

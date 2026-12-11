@@ -2,7 +2,7 @@ name: reel_counter
 description: "Counts and limits the reels and shorts you watch each day."
 publish_to: "none"
 
-version: 1.0.0+1
+version: 1.0.0+2
 
 environment:
   sdk: ^3.13.7
@@ -24,6 +24,9 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+
+  assets:
+    - assets/images/creator.jpg
 
   fonts:
     - family: Anton

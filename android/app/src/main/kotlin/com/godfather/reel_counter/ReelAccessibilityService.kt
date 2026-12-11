@@ -23,6 +23,16 @@ private const val FACEBOOK = "com.facebook.katana"
 private const val YT_PAGER_ID = "com.google.android.youtube:id/reel_recycler"
 private const val IG_PAGER_ID = "com.instagram.android:id/clips_viewer_view_pager"
 
+// The Shorts player's view ids differ between YouTube versions, so any of
+// these will do (the pager first: its texts make the fingerprint). The pager
+// id is also used by the Shorts shelf on Home; the full-screen check skips that.
+private val YT_PLAYER_IDS = listOf(
+    YT_PAGER_ID,
+    "com.google.android.youtube:id/reel_watch_fragment_root",
+    "com.google.android.youtube:id/reel_player_page_container",
+    "com.google.android.youtube:id/reel_watch_player"
+)
+
 private enum class Mode { PAGER, BROWSER, IN_APP, LABELS }
 
 // How to recognise and fingerprint a reel screen in one app.
@@ -31,27 +41,27 @@ private class Profile(
     val pagerIds: List<String> = emptyList(), // PAGER: view ids that exist only on the reel screen
     val textCount: Int = 1,                   // PAGER: how many long texts go into the fingerprint
     val scrollFallback: Boolean = false,      // count on scroll if no fingerprint could be read
-    val header: String? = null                // LABELS/BROWSER/IN_APP: "Reels" title at the top
+    val header: String? = null,               // LABELS/BROWSER/IN_APP: "Reels" title at the top
+    val turnIds: Set<String> = emptySet()     // pagers whose scroll events say when they turn (PageTurns)
 )
 
 private class Inspect(
     val onReel: Boolean,
-    val sig: String?,           // fingerprint of the reel on screen
-    val definitelyOff: Boolean  // we know this is NOT a reel screen
+    val sig: String?  // fingerprint of the reel on screen
 )
 
 // Each app keeps its own memory so apps never interfere with each other.
 private class AppState {
-    var fallbackAt = 0L
     var lastCheckAt = 0L
-    var lastCountAt = 0L
-    var lastSig: String? = null
     var onReel = false
-    val seen = HashMap<String, Long>()
+    var loggedSig: String? = null
+    val memory = ReelMemory()
+    val pages = PageTurns()
+    var turnStartedAt: Long? = null  // the pager turned to another reel; not looked at yet
 }
 
 private val PROFILES = mapOf(
-    YOUTUBE to Profile(Mode.PAGER, listOf(YT_PAGER_ID), 1),
+    YOUTUBE to Profile(Mode.PAGER, YT_PLAYER_IDS, 1, turnIds = setOf(YT_PAGER_ID)),
     INSTAGRAM to Profile(Mode.PAGER, listOf(IG_PAGER_ID), 2, scrollFallback = true),
     FACEBOOK to Profile(Mode.LABELS, scrollFallback = true, header = "Reels"),
     "com.android.chrome" to Profile(Mode.BROWSER, scrollFallback = true, header = "Reels"),
@@ -88,6 +98,13 @@ private fun isUiLabel(s: String): Boolean {
     return UI_LABEL_PARTS.any { l.contains(it) }
 }
 
+// Windows that open over an app without leaving it: the notification shade, keyboards.
+private fun isOverlay(pkg: String): Boolean =
+    pkg == "com.android.systemui" ||
+        pkg.contains("inputmethod", ignoreCase = true) ||
+        pkg.contains("honeyboard", ignoreCase = true) ||
+        pkg.contains("keyboard", ignoreCase = true)
+
 class ReelAccessibilityService : AccessibilityService() {
 
     companion object {
@@ -100,13 +117,9 @@ class ReelAccessibilityService : AccessibilityService() {
         const val DIST_LIMIT_ENABLED_KEY = "dist_limit_enabled"
         const val DEFAULT_DIST_LIMIT_M = 100
 
-        private const val APP_DEBOUNCE_MS = 900L
-        private const val SAME_REEL_WINDOW_MS = 2500L
         private const val BLOCK_THROTTLE_MS = 500L
         private const val DIST_BLOCK_THROTTLE_MS = 1500L
         private const val CHECK_MS = 250L
-        private const val MIN_GAP_MS = 700L
-        private const val SEEN_WINDOW_MS = 8000L
         private const val FLUSH_MS = 2000L
         private const val CONTEXT_CACHE_MS = 600L
 
@@ -167,6 +180,12 @@ class ReelAccessibilityService : AccessibilityService() {
         val type = event.eventType
         val pkg = event.packageName?.toString() ?: return
 
+        // Another app came to the front (sharing to WhatsApp, the home screen...):
+        // the reel apps behind it were left, and redraw their reel when back.
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && !isOverlay(pkg)) {
+            for ((app, s) in states) if (app != pkg) s.memory.leftApp()
+        }
+
         // Scroll distance and distance limit.
         // Not for this app, not for chat screens. Distance is not recorded while a reel is on screen.
         if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED &&
@@ -187,13 +206,22 @@ class ReelAccessibilityService : AccessibilityService() {
         val st = states.getOrPut(pkg) { AppState() }
 
         val now = System.currentTimeMillis()
+        // Read before the check below skips events, so the end of a swipe is never missed.
+        if (type == AccessibilityEvent.TYPE_VIEW_SCROLLED && profile.turnIds.isNotEmpty()) {
+            noteTurn(event, profile, st, now)
+        }
         if (now - st.lastCheckAt < CHECK_MS) return
         st.lastCheckAt = now
 
         val root = rootInActiveWindow ?: return
+        // Only the app's own window shows its reels. Its events can arrive while
+        // another window is in front (coming back from WhatsApp, the shade down).
+        val front = root.packageName?.toString()
+        if (front != null && front != pkg) return
         val ins = inspect(profile, root, now)
         st.onReel = ins.onReel
-        if (ins.definitelyOff) st.lastSig = null
+        val turnStartedAt = st.turnStartedAt
+        st.turnStartedAt = null
 
         val prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val limitEnabled = prefs.getBoolean(LIMIT_ENABLED_KEY, false)
@@ -209,67 +237,34 @@ class ReelAccessibilityService : AccessibilityService() {
             return
         }
 
-        if (!ins.onReel) return
-
-        val sig = ins.sig
-        var viaFallback = false
-        val shouldCount = when {
-            sig != null -> isNewSignature(st, sig, now)
-            profile.scrollFallback && type == AccessibilityEvent.TYPE_VIEW_SCROLLED -> {
-                viaFallback = now - st.lastCountAt > APP_DEBOUNCE_MS
-                viaFallback
-            }
-            else -> false
+        val counted = st.memory.look(
+            ins.onReel, ins.sig, now,
+            scrolled = profile.scrollFallback && type == AccessibilityEvent.TYPE_VIEW_SCROLLED,
+            turnStartedAt = turnStartedAt
+        )
+        if (ins.sig != null && ins.sig != st.loggedSig) {
+            st.loggedSig = ins.sig
+            Log.d(TAG, "sig: ${ins.sig}")
         }
-        if (!shouldCount) return
-        st.lastCountAt = now
-        if (viaFallback) {
-            st.fallbackAt = now
-            Log.d(TAG, "fallback count ($pkg)")
-        }
+        if (!counted) return
 
         val newCount = count + 1
         prefs.edit().putInt(todayKey(), newCount).apply()
-        Log.d(TAG, "Reel #$newCount / $limit ($pkg)")
+        val how = when {
+            turnStartedAt != null -> " (swiped)"
+            ins.sig == null -> " (scrolled)"
+            else -> ""
+        }
+        Log.d(TAG, "Reel #$newCount / $limit ($pkg)$how")
     }
 
-    // ---------- Shared counting rule ----------
-
-    private fun isNewSignature(st: AppState, sig: String, now: Long): Boolean {
-        if (sig == st.lastSig) return false
-        val prev = st.lastSig
-        st.lastSig = sig
-
-        val seenAt = st.seen[sig]
-        st.seen[sig] = now
-        if (st.seen.size > 30) {
-            val iter = st.seen.entries.iterator()
-            while (iter.hasNext()) {
-                if (now - iter.next().value > SEEN_WINDOW_MS) iter.remove()
-            }
-        }
-        Log.d(TAG, "sig: $sig")
-
-        // A scroll already counted this reel before its text had loaded.
-        if (st.fallbackAt != 0L) {
-            val recent = now - st.fallbackAt < SAME_REEL_WINDOW_MS
-            st.fallbackAt = 0L
-            if (recent) return false
-        }
-        // The labels filled in after the swipe (author first, caption later).
-        if (prev != null &&
-            now - st.lastCountAt < SAME_REEL_WINDOW_MS &&
-            sharesPart(prev, sig)
-        ) return false
-
-        val fresh = seenAt == null || now - seenAt > SEEN_WINDOW_MS
-        return fresh && now - st.lastCountAt > MIN_GAP_MS
-    }
-
-    private fun sharesPart(a: String, b: String): Boolean {
-        val pa = a.split('|').filter { it.length >= 6 }
-        val pb = b.split('|').filter { it.length >= 6 }
-        return pa.any { it in pb }
+    // A scroll event from a reel pager: remember it if the pager turned to another reel.
+    private fun noteTurn(event: AccessibilityEvent, profile: Profile, st: AppState, now: Long) {
+        val id = event.source?.viewIdResourceName ?: return
+        if (id !in profile.turnIds) return
+        val startedAt = st.pages.scrolled(event.fromIndex, event.toIndex, now) ?: return
+        st.turnStartedAt = startedAt
+        Log.d(TAG, "pager turned to ${event.fromIndex} (${event.packageName})")
     }
 
     // ---------- Per-app inspection ----------
@@ -279,16 +274,23 @@ class ReelAccessibilityService : AccessibilityService() {
             Mode.PAGER -> {
                 // The viewer can be loaded but off screen (Instagram keeps the
                 // Reels tab ready next to Home), so it must actually be showing.
-                val found = profile.pagerIds.flatMap { root.findAccessibilityNodeInfosByViewId(it) }
-                val pager = found.firstOrNull { isOnScreen(it) }
+                // Ids are tried in order; most of the time the first one is found.
+                var pager: AccessibilityNodeInfo? = null
+                var offScreen: AccessibilityNodeInfo? = null
+                for (id in profile.pagerIds) {
+                    val found = root.findAccessibilityNodeInfosByViewId(id)
+                    pager = found.firstOrNull { isOnScreen(it) }
+                    if (pager != null) break
+                    if (offScreen == null) offScreen = found.firstOrNull()
+                }
                 if (pager == null) {
-                    found.firstOrNull()?.let { n ->
+                    offScreen?.let { n ->
                         val r = Rect().also { n.getBoundsInScreen(it) }
                         dump("reel viewer off screen", listOf("visible=${n.isVisibleToUser}", r.toShortString()), now)
                     }
-                    Inspect(false, null, true)
+                    Inspect(false, null)
                 } else {
-                    Inspect(true, signatureOf(visibleTexts(pager, 200), profile.textCount), false)
+                    Inspect(true, signatureOf(visibleTexts(pager, 200), profile.textCount))
                 }
             }
             Mode.BROWSER -> inspectBrowser(profile, root, now)
@@ -312,18 +314,18 @@ class ReelAccessibilityService : AccessibilityService() {
     private fun inspectBrowser(profile: Profile, root: AccessibilityNodeInfo, now: Long): Inspect {
         val url = findUrl(root, false)
         return when {
-            isReelUrl(url) -> Inspect(true, url, false)
+            isReelUrl(url) -> Inspect(true, url)
             isFacebookUrl(url) -> inspectLabels(profile, root, now, WEB_HEADER_FRACTION)
-            else -> Inspect(false, null, url != null)
+            else -> Inspect(false, null)
         }
     }
 
     // Messenger: chats are never reels. Only its built-in browser (a WebView) can be
     // a reel screen, either by a reel link or by the Facebook "Reels" header.
     private fun inspectInApp(profile: Profile, root: AccessibilityNodeInfo, now: Long): Inspect {
-        if (findWebView(root) == null) return Inspect(false, null, true)
+        if (findWebView(root) == null) return Inspect(false, null)
         val url = findUrl(root, true)
-        if (url != null) return Inspect(true, url, false)
+        if (url != null) return Inspect(true, url)
         return inspectLabels(profile, root, now, WEB_HEADER_FRACTION)
     }
 
@@ -336,7 +338,7 @@ class ReelAccessibilityService : AccessibilityService() {
         now: Long,
         topFraction: Float
     ): Inspect {
-        val header = profile.header ?: return Inspect(false, null, true)
+        val header = profile.header ?: return Inspect(false, null)
         val screenH = resources.displayMetrics.heightPixels
         val labels = labelsWithTop(root, 400)
 
@@ -346,12 +348,12 @@ class ReelAccessibilityService : AccessibilityService() {
         }
         if (!hasHeader && !viewer) {
             dumpScreen(root, now)
-            return Inspect(false, null, true)
+            return Inspect(false, null)
         }
 
         if (viewer) {
             val vs = viewerSignature(labels, screenH)
-            if (vs != null) return Inspect(true, vs, false)
+            if (vs != null) return Inspect(true, vs)
         }
 
         val body = labels.map { it.first }
@@ -362,9 +364,9 @@ class ReelAccessibilityService : AccessibilityService() {
 
         if (body.isEmpty()) {
             dump("reels labels", labels.map { it.first }, now)
-            return Inspect(true, null, false)
+            return Inspect(true, null)
         }
-        return Inspect(true, body.joinToString("|") { it.take(50) }, false)
+        return Inspect(true, body.joinToString("|") { it.take(50) })
     }
 
     // Facebook's full-screen reel viewer (opened from the feed, Video tab or Reels tab).

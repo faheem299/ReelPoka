@@ -1,12 +1,30 @@
 package com.godfather.reel_counter
 
+import android.content.ActivityNotFoundException
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
 import android.provider.Settings
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+
+// Apps installed from these (or by a computer over USB) are never restricted.
+private val APP_STORES = setOf(
+    "com.android.vending",               // Play Store
+    "com.sec.android.app.samsungapps",   // Galaxy Store
+    "com.xiaomi.mipicks",
+    "com.xiaomi.market",
+    "com.huawei.appmarket",
+    "com.heytap.market",                 // OPPO, realme, OnePlus
+    "com.oppo.market",
+    "com.bbk.appstore",                  // vivo
+    "com.amazon.venezia",
+    "com.android.shell"                  // adb / flutter install
+)
 
 class MainActivity : FlutterActivity() {
     private val channelName = "reel_counter/native"
@@ -60,13 +78,39 @@ class MainActivity : FlutterActivity() {
 
                     "isServiceEnabled" -> result.success(isServiceEnabled())
 
+                    "getSetupInfo" -> result.success(setupInfo())
+
                     "openAccessibilitySettings" -> {
-                        startActivity(
-                            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
-                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        openAccessibilitySettings()
+                        result.success(null)
+                    }
+
+                    "openAppInfo" -> {
+                        tryStart(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", packageName, null)
+                            )
                         )
                         result.success(null)
                     }
+
+                    // A web, mailto: or other link, in whatever app handles it.
+                    // False if no app can.
+                    "openUrl" -> {
+                        val url = call.argument<String>("url")
+                        result.success(
+                            url != null && tryStart(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        )
+                    }
+
+                    "getVersion" -> result.success(
+                        try {
+                            packageManager.getPackageInfo(packageName, 0).versionName
+                        } catch (e: Exception) {
+                            null
+                        }
+                    )
 
                     "getDistanceStats" -> {
                         val p = prefs()
@@ -103,6 +147,52 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    // What the setup guide needs to know about this phone.
+    private fun setupInfo(): Map<String, Any> {
+        val installer = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                packageManager.getInstallSourceInfo(packageName).installingPackageName
+            } else {
+                @Suppress("DEPRECATION")
+                packageManager.getInstallerPackageName(packageName)
+            }
+        } catch (e: Exception) {
+            null
+        }
+        return mapOf(
+            "brand" to Build.MANUFACTURER,
+            "sdk" to Build.VERSION.SDK_INT,
+            // Android 13+ greys out the switch for apps installed from a file
+            // (not an app store) until "Allow restricted settings" is tapped.
+            "mayBeRestricted" to
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && installer !in APP_STORES)
+        )
+    }
+
+    private fun openAccessibilitySettings() {
+        val service = ComponentName(this, ReelAccessibilityService::class.java).flattenToString()
+        // Straight to Reelpoka's own switch, on phones that support it.
+        val details = Intent("android.settings.ACCESSIBILITY_DETAILS_SETTINGS")
+            .putExtra(Intent.EXTRA_COMPONENT_NAME, service)
+        if (tryStart(details)) return
+        // Otherwise the list, with Reelpoka highlighted where the phone supports it.
+        val highlight = Bundle().apply { putString(":settings:fragment_args_key", service) }
+        tryStart(
+            Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)
+                .putExtra(":settings:fragment_args_key", service)
+                .putExtra(":settings:show_fragment_args", highlight)
+        )
+    }
+
+    private fun tryStart(intent: Intent): Boolean = try {
+        startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        true
+    } catch (e: ActivityNotFoundException) {
+        false
+    } catch (e: SecurityException) {
+        false
     }
 
     private fun isServiceEnabled(): Boolean {
